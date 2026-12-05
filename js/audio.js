@@ -55,15 +55,18 @@
       this.storage.setItem('ant-war-muted', this.muted && this.bgmMuted ? '1' : '0');
     } catch (e) {}
     if (this.muted && this.ctx) { try { this.ctx.suspend(); } catch (e) {} }
-    else this.unlock();
+    else { this.unlock(); this.beep('click'); }
     return this.muted;
   };
   AntAudio.prototype.unlock = function () {
     if (this.muted) return;
     try {
       const AC = root.AudioContext || root.webkitAudioContext;
-      if (!AC) return;
-      if (!this.ctx) this.ctx = new AC();
+      if (!this.ctx) {
+        if (AC) this.ctx = new AC();
+        else if (root.tt && root.tt.getAudioContext) this.ctx = root.tt.getAudioContext();
+      }
+      if (!this.ctx) return;
       if (this.ctx.state === 'suspended') this.ctx.resume();
     } catch (e) { this.ctx = null; }
   };

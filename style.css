@@ -42,8 +42,12 @@ button:disabled{opacity:.42;cursor:not-allowed;filter:grayscale(.5)}
 .mini-btn{min-width:44px;min-height:44px;border-radius:13px;background:rgba(32,22,41,.92);border:1px solid rgba(255,255,255,.18);font-size:13px;font-weight:900;box-shadow:0 3px 8px #0004}
 .home-btn{color:var(--honey)}
 .sound-tools{display:flex;gap:5px}
-.sound-btn{min-width:44px;width:44px;min-height:40px;height:40px;font-size:14px}
-.sound-btn.off{opacity:.48;color:#aaa0b0;text-decoration:line-through}
+.sound-btn{position:relative;min-width:44px;width:44px;min-height:40px;height:40px;font-size:14px;display:grid;place-items:center}
+.sound-btn svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#btn-sfx svg path:first-child{fill:currentColor;stroke:none}
+.sound-btn.off{opacity:.5;color:#aaa0b0}
+.sound-btn.off::after{content:"";position:absolute;width:25px;height:2px;border-radius:2px;background:#ffb4b4;transform:rotate(-45deg)}
+.sound-btn.off .sound-wave{display:none}
 #game.box-mode{cursor:crosshair}
 
 /* 选兵工具与地图工具统一放在右侧，不随底部面板移动。 */

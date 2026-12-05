@@ -121,6 +121,8 @@
     $('btn-sfx').classList.toggle('off', audio.muted);
     $('btn-bgm').setAttribute('aria-pressed', audio.bgmMuted ? 'false' : 'true');
     $('btn-sfx').setAttribute('aria-pressed', audio.muted ? 'false' : 'true');
+    $('btn-bgm').setAttribute('aria-label', '背景音乐：' + (audio.bgmMuted ? '关，点击开启' : '开，点击关闭'));
+    $('btn-sfx').setAttribute('aria-label', '音效：' + (audio.muted ? '关，点击开启' : '开，点击关闭'));
     $('btn-mute').textContent = '音效：' + (audio.muted ? '关' : '开');
   }
   function startGame() { audio.unlock(); audio.startBgm(); resetGame(false); }

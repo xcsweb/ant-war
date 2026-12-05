@@ -679,7 +679,7 @@
     for (const u of state.units) {
       if (!u.alive) continue;
       const p = state.players[u.playerId];
-      if (!p.alive) { u.alive = false; continue; }
+      if (!p.alive) { u.alive = false; if (u.deathTime == null) u.deathTime = state.time; continue; }
       const def = C.units[u.type];
       u.cooldown = Math.max(0, u.cooldown - dt);
       u.attackAnim = Math.max(0, (u.attackAnim || 0) - dt);
@@ -760,6 +760,10 @@
     updateUnits(state, dt, spatial);
     updateProjectiles(state, dt);
     updateCapture(state, dt);
+    // 死亡单位只保留短时查询兼容；避免长局中数组、索敌和渲染扫描无限增长。
+    if (state.frame % 180 === 0 && state.units.length > 140) {
+      state.units = state.units.filter(u => u.alive || state.time - (u.deathTime || 0) < 6);
+    }
     finishIfNeeded(state);
     const events = state.events;
     state.events = [];

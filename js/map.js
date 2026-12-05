@@ -228,9 +228,7 @@
     }
     function worldAt(cx, cy) { return { x: cx * CELL + CELL / 2, y: cy * CELL + CELL / 2 }; }
     function passable(cx, cy) {
-      if (cx < 0 || cy < 0 || cx >= cols || cy >= rows || blocked[cy * cols + cx]) return false;
-      const p = worldAt(cx, cy);
-      return isWalkable(p.x, p.y);
+      return cx >= 0 && cy >= 0 && cx < cols && cy < rows && !!walkable[cy * cols + cx];
     }
 
     class MinHeap {
@@ -249,7 +247,41 @@
 
     const pathCache = new Map();
     let pathVersion = 0;
-    function invalidatePaths() { pathVersion++; pathCache.clear(); }
+    let walkable = blocked;
+    let regionIds = null;
+    function rebuildPathGrid() {
+      walkable = new Uint8Array(blocked.length);
+      for (let cy = 0; cy < rows; cy++) {
+        for (let cx = 0; cx < cols; cx++) {
+          const k = cy * cols + cx;
+          if (!blocked[k] && isWalkable(cx * CELL + CELL / 2, cy * CELL + CELL / 2)) walkable[k] = 1;
+        }
+      }
+      // 连通区域只依赖当前出口状态；不同区域的目标无需执行全图 A*。
+      regionIds = new Int32Array(blocked.length);
+      let region = 0;
+      const queue = new Int32Array(blocked.length);
+      const neighbours = [1, -1, cols, -cols, cols + 1, cols - 1, -cols + 1, -cols - 1];
+      for (let start = 0; start < blocked.length; start++) {
+        if (!walkable[start] || regionIds[start]) continue;
+        regionIds[start] = ++region;
+        let head = 0, tail = 0; queue[tail++] = start;
+        while (head < tail) {
+          const k = queue[head++], x = k % cols, y = Math.floor(k / cols);
+          for (const delta of neighbours) {
+            const n = k + delta;
+            if (n < 0 || n >= blocked.length || !walkable[n] || regionIds[n]) continue;
+            const nx = n % cols, ny = Math.floor(n / cols);
+            if (Math.abs(nx - x) > 1 || Math.abs(ny - y) > 1) continue;
+            if (delta === cols + 1 || delta === cols - 1 || delta === -cols + 1 || delta === -cols - 1) {
+              if (!walkable[y * cols + nx] || !walkable[ny * cols + x]) continue;
+            }
+            regionIds[n] = region; queue[tail++] = n;
+          }
+        }
+      }
+    }
+    function invalidatePaths() { pathVersion++; pathCache.clear(); rebuildPathGrid(); }
     function nearestPassable(cell) {
       if (passable(cell.x, cell.y)) return cell;
       for (let r = 1; r <= 5; r++) {
@@ -269,6 +301,7 @@
       const sk = start.y * cols + start.x, gk = goal.y * cols + goal.x;
       const key = pathVersion + ':' + sk + '>' + gk;
       if (pathCache.has(key)) return pathCache.get(key);
+      if (regionIds[sk] !== regionIds[gk]) { pathCache.set(key, []); return []; }
       const total = cols * rows;
       const g = new Float32Array(total); g.fill(Infinity);
       const came = new Int32Array(total); came.fill(-1);
@@ -314,8 +347,10 @@
       return path;
     }
 
+    rebuildPathGrid();
     // 开放全部出口后检查主巢到资源和基座的连通性。
     gates.forEach(g => { g.open = true; });
+    rebuildPathGrid();
     const connectivity = [];
     resources.forEach(r => connectivity.push({ resource: r.id, reachable: findPath(nests[0].x, nests[0].y, r.x, r.y).length > 0 }));
     buildPads.forEach(p => connectivity.push({ pad: p.id, reachable: findPath(nests[0].x, nests[0].y, p.x, p.y).length > 0 }));
