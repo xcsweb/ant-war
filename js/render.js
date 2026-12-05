@@ -423,6 +423,7 @@
       this.drawTerritory(ctx, view);
       this.drawPads(ctx, view);
       this.drawResources(ctx, view);
+      this.drawHives(ctx, view);
       this.drawGates(ctx, view);
       this.drawNests(ctx, view);
       this.drawBuildings(ctx, view);
@@ -514,6 +515,60 @@
           const rate = C.match.resourceIncomePerSecond;
           const label = owner ? `${owner.short} · +${rate.toFixed(2)}/s` : `${home ? '巢区蜜露' : '中立蜜露'} +${rate.toFixed(2)}/s`;
           this.label(ctx, label, 0, 47, owner ? '#fff5e6' : '#c9bda9', 10.5);
+        }
+        ctx.restore();
+      }
+    }
+
+    drawHives(ctx, view) {
+      for (const h of this.state.map.hives || []) {
+        if (!this.isVisible(h.x, h.y, 130)) continue;
+        const owner = h.owner >= 0 ? this.state.players[h.owner] : null;
+        const color = owner ? owner.color : '#c4a16b';
+        ctx.save(); ctx.translate(h.x, h.y);
+        const pulse = 1 + Math.sin(this.time * 2.2 + h.numericId) * .025;
+        ctx.scale(pulse, pulse);
+        ctx.fillStyle = 'rgba(9,6,12,.4)'; ellipse(ctx, 4, 26, 61, 31); ctx.fill();
+        const glow = ctx.createRadialGradient(0, 0, 10, 0, 0, 72);
+        glow.addColorStop(0, hexA(color, .2)); glow.addColorStop(1, hexA(color, 0));
+        ctx.fillStyle = glow; circle(ctx, 0, 0, 72); ctx.fill();
+        ctx.strokeStyle = hexA(color, h.capture ? .95 : .58); ctx.lineWidth = 3;
+        if (!owner) ctx.setLineDash([8, 7]);
+        ellipse(ctx, 0, 13, 57, 34); ctx.stroke(); ctx.setLineDash([]);
+        if (owner) { ctx.fillStyle = hexA(color, .1); ellipse(ctx, 0, 13, 57, 34); ctx.fill(); }
+
+        // 野外蜂巢：多层蜡质六边形与狭小入口，不是可建造的圆形基座。
+        const comb = (x, y, r, fill) => {
+          ctx.beginPath();
+          for (let i = 0; i < 6; i++) {
+            const a = Math.PI / 6 + i * Math.PI / 3;
+            const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+          ctx.strokeStyle = '#3b2922'; ctx.lineWidth = 3; ctx.stroke();
+          ctx.strokeStyle = 'rgba(255,225,147,.28)'; ctx.lineWidth = 1.4;
+          ctx.beginPath(); ctx.moveTo(x - r * .45, y - r * .35); ctx.lineTo(x, y - r * .62); ctx.lineTo(x + r * .42, y - r * .34); ctx.stroke();
+        };
+        comb(-25, 5, 22, '#765033'); comb(24, 4, 23, '#8a5c35'); comb(0, -13, 31, '#a66f38');
+        comb(-17, -19, 12, '#c18a45'); comb(18, -18, 11, '#b77d3e');
+        ctx.fillStyle = '#24171b'; ellipse(ctx, 0, 5, 13, 10); ctx.fill();
+        ctx.strokeStyle = hexA(color, .8); ctx.lineWidth = 2; ctx.stroke();
+        // 兵蚁在入口进出的微小剪影。
+        const bob = Math.sin(this.time * 4 + h.numericId) * 2;
+        ctx.fillStyle = '#2b1b20'; ellipse(ctx, 0, 9 + bob, 5, 8); ctx.fill();
+        circle(ctx, 0, 1 + bob, 4); ctx.fill();
+        if (owner) {
+          ctx.fillStyle = color; circle(ctx, -44, -28, 7); ctx.fill();
+          ctx.strokeStyle = '#241923'; ctx.lineWidth = 2; ctx.stroke();
+        }
+        if (h.capture) {
+          const claimant = playerColor(this.state, h.capture.playerId, '#ffd45c');
+          this.worldBar(ctx, 0, -61, 82, h.capture.progress / C.match.hiveCaptureSeconds, claimant, 7);
+          this.label(ctx, '争夺中 ' + Math.floor(h.capture.progress / C.match.hiveCaptureSeconds * 100) + '%', 0, -71, '#fff4df', 10);
+        } else {
+          this.label(ctx, owner ? `${owner.short}·前线虫巢 2级` : '中立虫巢 · 占领出兵', 0, 51, owner ? '#fff2dc' : '#d8c49d', 10.5);
+          if (h.queue.length) this.label(ctx, `生产 ${h.queue.length}`, 0, -50, hexA(color, .95), 9);
         }
         ctx.restore();
       }
@@ -873,9 +928,15 @@
       ctx.fillStyle = '#fff'; circle(ctx, -3.5, -12, 2.5); ctx.fill(); circle(ctx, 3.5, -12, 2.5); ctx.fill();
       ctx.fillStyle = '#1d141d'; circle(ctx, -3, -11.5, 1.2); ctx.fill(); circle(ctx, 4, -11.5, 1.2); ctx.fill();
       const mandible = trait === 'mandible' || u.type === 'major' ? 5.5 : 3;
-      ctx.strokeStyle = '#3a2420'; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(-3, -19); ctx.lineTo(-5, -19 - mandible); ctx.lineTo(-1, -21 - mandible);
-      ctx.moveTo(3, -19); ctx.lineTo(5, -19 - mandible); ctx.lineTo(1, -21 - mandible); ctx.stroke();
+      const attackPulse = u.attackAnim > 0 ? Math.sin((1 - u.attackAnim / .24) * Math.PI) : 0;
+      const chomp = Math.max(0, Math.sin(u.walk * 1.7 + (Number(String(u.id).split(':')[1]) || 0) * .71)) * .3 + attackPulse;
+      const spread = 1 + chomp * .9, reach = mandible * (1 + attackPulse * .22);
+      ctx.strokeStyle = '#3a2420'; ctx.lineWidth = u.type === 'major' ? 2.6 : 2;
+      ctx.beginPath();
+      ctx.moveTo(-3, -19); ctx.quadraticCurveTo(-4 - chomp * 3, -20 - reach * .55, -4 * spread, -20 - reach);
+      ctx.lineTo(-1 - chomp * 2, -21 - reach * .72);
+      ctx.moveTo(3, -19); ctx.quadraticCurveTo(4 + chomp * 3, -20 - reach * .55, 4 * spread, -20 - reach);
+      ctx.lineTo(1 + chomp * 2, -21 - reach * .72); ctx.stroke();
 
       if (u.type === 'archer') {
         ctx.strokeStyle = '#e1f7ad'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, -7, 13, -1.1, 1.1); ctx.stroke();
@@ -940,6 +1001,14 @@
         if (u.hitFlash > 0) ctx.globalAlpha = .72;
         // 精灵烘焙时已经应用体型，这里按原尺寸绘制，避免二次放大。
         ctx.drawImage(sprite, -42, -42, 84, 84);
+        const attackPulse = u.attackAnim > 0 ? Math.sin((1 - u.attackAnim / .24) * Math.PI) : 0;
+        const chomp = Math.max(0, Math.sin(u.walk * 1.7)) * .35 + attackPulse;
+        const big = u.type === 'major' ? 1.25 : 1;
+        ctx.strokeStyle = '#3a2420'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-3, -19); ctx.lineTo(-4 - chomp * 3, -23 - chomp * 2); ctx.lineTo(-1, -22);
+        ctx.moveTo(3, -19); ctx.lineTo(4 + chomp * 3, -23 - chomp * 2); ctx.lineTo(1, -22); ctx.stroke();
+        if (big > 1) { /* 巨颚长度已在烘焙精灵中体现，这里只保留动态尖端。 */ }
         ctx.restore();
       }
       const def = C.units[u.type];
@@ -1081,6 +1150,11 @@
         if (!b.alive) continue;
         ctx.fillStyle = playerColor(this.state, b.playerId);
         ctx.fillRect(b.x * sx - 2.5, b.y * sy - 2.5, 5, 5);
+      }
+      for (const h of map.hives || []) {
+        ctx.fillStyle = h.owner >= 0 ? playerColor(this.state, h.owner) : '#e1b86e';
+        ctx.strokeStyle = '#241923'; ctx.lineWidth = 1;
+        circle(ctx, h.x * sx, h.y * sy, 4.2); ctx.fill(); ctx.stroke();
       }
       for (const n of this.state.nests || []) {
         if (!n.alive) continue;

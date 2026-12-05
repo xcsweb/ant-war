@@ -62,6 +62,19 @@
 
     cancel() { this.reset(); }
 
+    setBoxMode(active) {
+      this.boxMode = !!active;
+      this.canvas.classList.toggle('box-mode', this.boxMode);
+      if (!this.boxMode) this.renderer.box = null;
+      if (this.cb.onBoxMode) this.cb.onBoxMode(this.boxMode);
+    }
+
+    toggleBoxMode() {
+      this.setBoxMode(!this.boxMode);
+      if (this.boxMode && this.cb.onBoxModeHint) this.cb.onBoxModeHint();
+      return this.boxMode;
+    }
+
     hitOwnUnit(p) {
       if (!this.cb.getState || !this.cb.getPlayerId) return null;
       const state = this.cb.getState(), pid = this.cb.getPlayerId();
@@ -79,6 +92,7 @@
 
     pointerDown(e) {
       if (!this.enabled) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.preventDefault();
       try { this.canvas.setPointerCapture(e.pointerId); } catch (err) {}
       const p = this.stagePoint(e);
@@ -91,20 +105,12 @@
         return;
       }
       const own = this.hitOwnUnit(p);
+      // 只有显式“框选”模式才画框；普通模式从蚂蚁身上起拖也用于拖图，避免误框。
       this.gesture = {
-        id: e.pointerId, start: p, last: p, moved: 0, mode: this.boxMode || !!own ? 'box-pending' : 'pan-pending',
+        id: e.pointerId, start: p, last: p, moved: 0, mode: this.boxMode ? 'box-pending' : 'pan-pending',
         ownId: own ? own.id : null, longPress: false, pan: false, box: false
       };
-      if (!this.boxMode && !own) {
-        clearTimeout(this.longTimer);
-        this.longTimer = setTimeout(() => {
-          const g = this.gesture;
-          if (!g || g.id !== e.pointerId || g.moved > C.input.tapPixels) return;
-          g.longPress = true; g.box = true; g.mode = 'box';
-          this.renderer.box = { x0: g.start.x, y0: g.start.y, x1: g.last.x, y1: g.last.y };
-          if (this.cb.onLongPress) this.cb.onLongPress();
-        }, C.input.longPressMs);
-      }
+      clearTimeout(this.longTimer);
     }
 
     pointerMove(e) {
@@ -151,9 +157,9 @@
       const g = this.gesture;
       if (!g || g.id !== e.pointerId) return;
       clearTimeout(this.longTimer); this.longTimer = null;
-      const wasBox = g.box || g.longPress || g.mode === 'box-pending' && g.moved > C.input.tapPixels;
-      if (g.box) {
+      if (g.box || this.boxMode) {
         this.finishBox(true, g, p);
+        this.setBoxMode(false);
       } else if (!g.pan && g.moved <= C.input.tapPixels) {
         const commanding = this.cb.hasSelection && this.cb.hasSelection();
         if (g.ownId && !commanding) {

@@ -26,6 +26,7 @@
     if (!sourceId || sourceId.indexOf('nest:') === 0) return state.nests[Number((sourceId || 'nest:0').split(':')[1])] || null;
     if (sourceId.indexOf('building:') === 0) return state.buildings.find(b => b.id === sourceId) || null;
     if (sourceId.indexOf('small:') === 0) return state.buildings.find(b => b.padId === Number(sourceId.split(':')[1])) || null;
+    if (sourceId.indexOf('hive:') === 0) return (state.map.hives || []).find(h => h.id === sourceId) || null;
     return null;
   }
 
@@ -53,7 +54,7 @@
       winnerTeam: -1, endReason: '', frenzy: false, map,
       nextUnitId: 1, nextProjectileId: 1, nextEffectId: 1,
       players: [], nests: [], buildings: [], units: [], projectiles: [], effects: [],
-      stats: { kills: {}, nestsDestroyed: {}, buildingsDestroyed: {}, gatesOpened: {}, resourcesCaptured: {}, damage: {}, trained: {} },
+      stats: { kills: {}, nestsDestroyed: {}, buildingsDestroyed: {}, gatesOpened: {}, resourcesCaptured: {}, hivesCaptured: {}, damage: {}, trained: {} },
       events: [], frame: 0, commandSeq: 0
     };
 
@@ -74,6 +75,7 @@
       state.stats.kills[i] = 0;
       state.stats.nestsDestroyed[i] = 0;
       state.stats.resourcesCaptured[i] = 0;
+      state.stats.hivesCaptured[i] = 0;
       state.stats.gatesOpened[i] = 0;
       state.stats.damage[i] = 0;
       state.stats.trained[i] = 0;
@@ -103,7 +105,7 @@
       x: clamp(nest.x + Math.cos(angle) * ring, 30, WORLD.width - 30),
       y: clamp(nest.y + Math.sin(angle) * ring, 30, WORLD.height - 30),
       hp: def.hp, maxHp: def.hp, radius: def.radius, speed: def.speed,
-      cooldown: 0, repath: state.rand() * 0.5, path: [], pathIndex: 0,
+      cooldown: 0, attackAnim: 0, repath: state.rand() * 0.5, path: [], pathIndex: 0,
       order: { type: 'idle', x: nest.x, y: nest.y, targetId: null },
       targetId: null, facing: playerId < 3 ? -Math.PI / 2 : Math.PI / 2,
       walk: state.rand() * 10, hitFlash: 0, alive: true, deathTime: 0,
@@ -213,6 +215,7 @@
     if (target.entity === 'resource' || target.kind === 'resource') return 'resource:' + target.id;
     if (target.entity === 'pad' || target.kind === 'pad') return 'pad:' + target.id;
     if (target.entity === 'gate' || target.kind === 'gate') return 'gate:' + target.id;
+    if (target.entity === 'hive' || target.kind === 'hive') return 'hive:' + target.id;
     return String(target.id);
   }
 
@@ -235,6 +238,10 @@
     if (id.indexOf('resource:') === 0) return state.map.resources[Number(id.split(':')[1])] || null;
     if (id.indexOf('pad:') === 0) return state.map.buildPads[Number(id.split(':')[1])] || null;
     if (id.indexOf('gate:') === 0) return state.map.gates.find(g => g.id === id.slice(5)) || null;
+    if (id.indexOf('hive:') === 0) {
+      const hiveId = id.slice(5);
+      return (state.map.hives || []).find(h => h.id === id || h.id === hiveId) || null;
+    }
     return null;
   }
 
@@ -251,10 +258,12 @@
     if (!source || !source.alive || source.playerId !== playerId) return { ok: false, reason: '请选择自己的蚁巢' };
     if (source.kind === 'building' && !source.complete) return { ok: false, reason: '小蚁巢还在建造' };
     if (source.upgradeRemaining > 0) return { ok: false, reason: '蚁巢升级完成后才能调兵' };
-    if (entry.tier > source.tier) return { ok: false, reason: `需要 ${entry.tier} 级蚁巢` };
+    if (entry.tier > source.tier) return { ok: false, reason: source.kind === 'hive' ? '虫巢只能生产初、中阶蚁' : `需要 ${entry.tier} 级蚁巢` };
     const totalQueued = state.nests.filter(n => n.playerId === playerId).reduce((s, n) => s + n.queue.length, 0) +
-      state.buildings.filter(b => b.alive && b.playerId === playerId).reduce((s, b) => s + b.queue.length, 0);
-    if (source.queue.length >= 5 || totalQueued >= C.match.maxQueuePerPlayer) return { ok: false, reason: '队列已满' };
+      state.buildings.filter(b => b.alive && b.playerId === playerId).reduce((s, b) => s + b.queue.length, 0) +
+      (state.map.hives || []).filter(h => h.owner === playerId).reduce((s, h) => s + h.queue.length, 0);
+    const queueLimit = source.kind === 'hive' ? C.match.hiveMaxQueue : 5;
+    if (source.queue.length >= queueLimit || totalQueued >= C.match.maxQueuePerPlayer) return { ok: false, reason: '队列已满' };
     if (p.pop + def.pop > p.popCap) return { ok: false, reason: '人口已达上限' };
     if (p.honey + 1e-6 < def.cost) return { ok: false, reason: '蜜露不足' };
     p.honey -= def.cost;
@@ -300,6 +309,7 @@
     const p = state.players[playerId];
     const n = sourceOf(state, sourceId || 'nest:' + playerId);
     if (!n || !n.alive || n.playerId !== playerId) return { ok: false, reason: '没有可升级的蚁巢' };
+    if (n.kind === 'hive') return { ok: false, reason: '野外虫巢不能升级' };
     if (n.kind === 'building' && !n.complete) return { ok: false, reason: '小蚁巢还没建好' };
     if (n.tier >= 3) return { ok: false, reason: '蚁巢已满级' };
     if (n.upgradeRemaining > 0) return { ok: false, reason: '升级正在进行' };
@@ -343,8 +353,8 @@
     if (target && order.type === 'attack') {
       if (target.entity === 'resource') {
         if (target.owner == null || target.owner < 0 || state.players[target.owner].team === state.players[playerId].team) return { ok: false, reason: '这里没有敌方守军', accepted: 0 };
-      } else if (target.entity === 'gate' || target.entity === 'pad') {
-        return { ok: false, reason: '移动蚁群到此处即可', accepted: 0 };
+      } else if (target.entity === 'gate' || target.entity === 'pad' || target.entity === 'hive') {
+        return { ok: false, reason: target.entity === 'hive' ? '派兵进入虫巢范围即可占领' : '移动蚁群到此处即可', accepted: 0 };
       } else {
         const targetPlayer = target.playerId != null ? state.players[target.playerId] : null;
         if (!targetPlayer || targetPlayer.team === state.players[playerId].team || !target.alive) {
@@ -419,6 +429,7 @@
       if (!b.alive || state.players[b.playerId].team === state.players[u.playerId].team) return;
       const d = dist2(u, b); if (d < sd) { sd = d; structure = b; }
     });
+    // 虫巢是不可摧毁的争夺点，不作为自动攻击建筑；清完守军后由占领逻辑接管。
     return structure;
   }
 
@@ -468,12 +479,14 @@
     const sameTeam = state.players[target.playerId].team === state.players[u.playerId].team;
     if (def.heal ? !sameTeam : sameTeam) return false;
     u.cooldown = Math.max(0, u.cooldown - dt);
+    u.attackAnim = Math.max(0, (u.attackAnim || 0) - dt);
     const reach = def.range + (target.radius || 20);
     const d = distance(u, target);
     u.facing = Math.atan2(target.y - u.y, target.x - u.x);
     if (d > reach) return false;
     if (u.cooldown <= 0) {
       u.cooldown = def.interval;
+      u.attackAnim = 0.24;
       if (def.heal) {
         if (target.hp < target.maxHp) {
           target.hp = Math.min(target.maxHp, target.hp + def.heal);
@@ -565,6 +578,12 @@
       }
     }
     for (const n of state.nests) if (n.alive) upgradeAndProduce(state, n, dt);
+    for (const h of state.map.hives || []) {
+      if (h.owner >= 0) {
+        h.playerId = h.owner;
+        upgradeAndProduce(state, h, dt);
+      }
+    }
     for (const b of state.buildings) {
       if (!b.alive) continue;
       b.hitFlash = Math.max(0, b.hitFlash - dt);
@@ -611,38 +630,49 @@
     }
   }
 
-  function updateCapture(state, dt) {
-    for (const node of state.map.resources) {
-      const near = state.units.filter(u => u.alive && Math.hypot(u.x - node.x, u.y - node.y) <= C.match.contestRadius);
-      const hostileTeams = new Set();
-      const ownerTeam = node.owner >= 0 ? state.players[node.owner].team : null;
-      near.forEach(u => { if (ownerTeam == null || state.players[u.playerId].team !== ownerTeam) hostileTeams.add(state.players[u.playerId].team); });
-      const hasOwnerDefenders = ownerTeam != null && near.some(u => state.players[u.playerId].team === ownerTeam);
-      // 已归属点有守军与敌方争夺者共存时暂停；守军清空后允许占领。
-      if (hasOwnerDefenders && hostileTeams.size > 0) continue;
-      const contributors = {};
-      near.forEach(u => {
-        if (ownerTeam != null && state.players[u.playerId].team === ownerTeam) return;
-        contributors[u.playerId] = (contributors[u.playerId] || 0) + 1;
-      });
-      const ids = Object.keys(contributors);
-      if (!ids.length) continue;
-      ids.sort((a, b) => contributors[b] - contributors[a]);
-      const claimant = Number(ids[0]);
-      if (hostileTeams.size > 1 || (node.capture && node.capture.playerId !== claimant)) {
-        if (node.capture && node.capture.playerId !== claimant) node.capture = { playerId: claimant, progress: 0 };
-        continue;
-      }
-      if (!node.capture || node.capture.playerId !== claimant) node.capture = { playerId: claimant, progress: 0 };
-      node.capture.progress += dt * Math.min(2.2, 0.75 + contributors[claimant] * 0.09);
-      if (node.capture.progress >= C.match.captureSeconds) {
-        const previous = node.owner;
-        node.owner = claimant;
-        node.capture = null;
-        state.stats.resourcesCaptured[claimant]++;
-        emit(state, 'resource-captured', { playerId: claimant, nodeId: node.id, previous });
-      }
+  function capturePoint(state, node, dt, isHive) {
+    const radius = C.match.contestRadius + (isHive ? 18 : 0);
+    const near = state.units.filter(u => u.alive && Math.hypot(u.x - node.x, u.y - node.y) <= radius);
+    const hostileTeams = new Set();
+    const ownerTeam = node.owner >= 0 ? state.players[node.owner].team : null;
+    near.forEach(u => { if (ownerTeam == null || state.players[u.playerId].team !== ownerTeam) hostileTeams.add(state.players[u.playerId].team); });
+    const hasOwnerDefenders = ownerTeam != null && near.some(u => state.players[u.playerId].team === ownerTeam);
+    // 已归属点有守军与敌方争夺者共存时暂停；守军清空后允许占领。
+    if (hasOwnerDefenders && hostileTeams.size > 0) return;
+    const contributors = {};
+    near.forEach(u => {
+      if (ownerTeam != null && state.players[u.playerId].team === ownerTeam) return;
+      contributors[u.playerId] = (contributors[u.playerId] || 0) + 1;
+    });
+    const ids = Object.keys(contributors);
+    if (!ids.length) return;
+    ids.sort((a, b) => contributors[b] - contributors[a]);
+    const claimant = Number(ids[0]);
+    if (hostileTeams.size > 1 || (node.capture && node.capture.playerId !== claimant)) {
+      if (node.capture && node.capture.playerId !== claimant) node.capture = { playerId: claimant, progress: 0 };
+      return;
     }
+    if (!node.capture || node.capture.playerId !== claimant) node.capture = { playerId: claimant, progress: 0 };
+    node.capture.progress += dt * Math.min(2.2, 0.75 + contributors[claimant] * 0.09);
+    const required = isHive ? C.match.hiveCaptureSeconds : C.match.captureSeconds;
+    if (node.capture.progress < required) return;
+    const previous = node.owner;
+    node.owner = claimant;
+    node.capture = null;
+    if (isHive) {
+      if (previous >= 0 && previous !== claimant) refundQueuePopulation(state, node);
+      node.playerId = claimant;
+      state.stats.hivesCaptured[claimant] = (state.stats.hivesCaptured[claimant] || 0) + 1;
+      emit(state, 'hive-captured', { playerId: claimant, hiveId: node.id, previous, x: node.x, y: node.y });
+    } else {
+      state.stats.resourcesCaptured[claimant]++;
+      emit(state, 'resource-captured', { playerId: claimant, nodeId: node.id, previous });
+    }
+  }
+
+  function updateCapture(state, dt) {
+    for (const node of state.map.resources) capturePoint(state, node, dt, false);
+    for (const hive of state.map.hives || []) capturePoint(state, hive, dt, true);
   }
 
   function updateUnits(state, dt, spatial) {
@@ -652,6 +682,7 @@
       if (!p.alive) { u.alive = false; continue; }
       const def = C.units[u.type];
       u.cooldown = Math.max(0, u.cooldown - dt);
+      u.attackAnim = Math.max(0, (u.attackAnim || 0) - dt);
       u.hitFlash = Math.max(0, u.hitFlash - dt);
       u.repath -= dt;
       if (def.heal) {
@@ -747,6 +778,11 @@
       buildings: state.buildings.map(b => ({ id: b.id, padId: b.padId, playerId: b.playerId, x: b.x, y: b.y, hp: b.hp, maxHp: b.maxHp, alive: b.alive, complete: b.complete, remaining: b.remaining, tier: b.tier, upgradeRemaining: b.upgradeRemaining, queue: b.queue.map(q => ({ type: q.type, remaining: q.remaining, total: q.total })) })),
       pads: state.map.buildPads.map(p => ({ id: p.id, x: p.x, y: p.y, home: p.home, buildingId: p.buildingId })),
       gates: state.map.gates.map(g => ({ id: g.id, x: g.x, y: g.y, cost: g.cost, open: g.open, openedBy: g.openedBy })),
+      hives: (state.map.hives || []).map(h => ({
+        id: h.id, x: h.x, y: h.y, name: h.name, owner: h.owner, playerId: h.playerId,
+        tier: h.tier, alive: true, capture: h.capture ? { playerId: h.capture.playerId, progress: h.capture.progress } : null,
+        queue: h.queue.map(q => ({ type: q.type, remaining: q.remaining, total: q.total }))
+      })),
       resources: state.map.resources.map(n => ({
         id: n.id, x: n.x, y: n.y, entity: n.entity, richness: n.richness, owner: n.owner,
         capture: n.capture ? { playerId: n.capture.playerId, progress: n.capture.progress } : null

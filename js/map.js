@@ -95,8 +95,8 @@
     });
     [
       [930, 2580], [1470, 2580], [700, 2380], [1700, 2380],
-      [790, 1940], [1610, 1940], [1040, 2050], [1360, 2050],
-      [1030, 1600], [1370, 1600], [1200, 1800],
+      [560, 1830], [1840, 1830], [1040, 2050], [1360, 2050],
+      [1030, 1600], [1370, 1600], [1200, 2140],
       [770, 1030], [1630, 1030], [930, 850], [1470, 850],
       [300, 1500], [2100, 2100], [500, 1350], [1900, 1350],
       [420, 2770], [1980, 2770], [420, 820], [1980, 820]
@@ -115,6 +115,19 @@
       [1030, 1280], [1370, 1280], [700, 850], [1700, 850]
     ].forEach((p, i) => add(p[0], p[1], i < 12 ? Math.floor(i / 2) : -1));
     return list;
+  }
+
+  function makeHives() {
+    return [
+      ['hive0', 1200, 1810, '中央虫巢'],
+      ['hive1', 790, 1900, '西侧虫巢'],
+      ['hive2', 1610, 1900, '东侧虫巢']
+    ].map((h, i) => ({
+      id: 'hive:' + h[0], key: h[0], numericId: i, x: h[1], y: h[2], name: h[3],
+      entity: 'hive', kind: 'hive', owner: -1, playerId: null, capture: null,
+      tier: C.match.hiveTier, alive: true, radius: 48, queue: [],
+      upgradeRemaining: 0, upgradingTo: 0, cooldown: 0, hitFlash: 0
+    }));
   }
 
   function makeGates() {
@@ -143,6 +156,7 @@
     const { regions, corridors } = makeWorldGeometry();
     const resources = makeResources();
     const buildPads = makeBuildPads();
+    const hives = makeHives();
     const gates = makeGates();
     const barriers = makeBarriers();
     const nests = C.players.map(p => ({ id: 'nest:' + p.id, playerId: p.id, x: p.x, y: p.y, radius: 58 }));
@@ -199,7 +213,7 @@
     }
 
     // 主巢、资源点和基座附近清理出圆形安全区，避免网格边缘卡住出兵。
-    nests.concat(resources, buildPads).forEach(n => {
+    nests.concat(resources, buildPads, hives).forEach(n => {
       const rad = n.radius ? Math.ceil((n.radius + 30) / CELL) : 3;
       const ccx = Math.floor(n.x / CELL), ccy = Math.floor(n.y / CELL);
       for (let y = Math.max(0, ccy - rad); y <= Math.min(rows - 1, ccy + rad); y++) {
@@ -305,12 +319,13 @@
     const connectivity = [];
     resources.forEach(r => connectivity.push({ resource: r.id, reachable: findPath(nests[0].x, nests[0].y, r.x, r.y).length > 0 }));
     buildPads.forEach(p => connectivity.push({ pad: p.id, reachable: findPath(nests[0].x, nests[0].y, p.x, p.y).length > 0 }));
+    hives.forEach(h => connectivity.push({ hive: h.key, reachable: findPath(nests[0].x, nests[0].y, h.x, h.y).length > 0 }));
     gates.forEach(g => { g.open = false; });
     invalidatePaths();
 
     return {
       width: C.world.width, height: C.world.height, cellSize: CELL, cols, rows,
-      nests, resources, buildPads, gates, barriers, regions, corridors, obstacles: [], blocked, connectivity,
+      nests, resources, buildPads, hives, gates, barriers, regions, corridors, obstacles: [], blocked, connectivity,
       cellAt, worldAt, passable, isWalkable, gateBlocks, barrierBlocks, findPath, invalidatePaths,
       roads: corridors.map(r => r.points), pathVersion: () => pathVersion
     };

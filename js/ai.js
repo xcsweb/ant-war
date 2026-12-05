@@ -57,6 +57,9 @@
       if (readyOnly && (!b.complete || b.upgradeRemaining > 0)) continue;
       sources.push(b);
     }
+    for (const h of state.map.hives || []) {
+      if (h.owner === playerId && (!readyOnly || h.upgradeRemaining <= 0)) sources.push(h);
+    }
     return sources;
   }
 
@@ -160,14 +163,16 @@
     const results = [];
 
     // 先让每座小巢都获得订单，再处理主巢；不能因主巢排序靠前而让分巢永久闲置。
-    const orderedSources = sources.filter(s => s.kind === 'building').concat(sources.filter(s => s.kind === 'nest'));
+    const orderedSources = sources.filter(s => s.kind === 'hive')
+      .concat(sources.filter(s => s.kind === 'building'))
+      .concat(sources.filter(s => s.kind === 'nest'));
     const servedThisStep = new Set();
     for (let round = 0; round < orders; round++) {
       let trained = false;
       for (const source of orderedSources) {
         if (round > 0 && servedThisStep.has(source.id)) continue;
         if (!source.alive || source.upgradeRemaining > 0) continue;
-        const targetQueue = source.kind === 'nest' ? 3 : 2;
+        const targetQueue = source.kind === 'nest' ? 3 : source.kind === 'hive' ? C.match.hiveMaxQueue : 2;
         if (source.queue.length >= targetQueue) continue;
         if (totalQueue(state, p.id) >= C.match.maxQueuePerPlayer) continue;
         const type = chooseUnitType(state, p, source, army, counts, spendable);
@@ -339,8 +344,8 @@
     const stale = units.filter(u => {
       if (force || u.aiRole !== role || u.aiTarget !== targetKey || !u.aiOrderTime) return true;
       // 攻击/回防/征召目标未变时，规则会自动追击、索敌与重算路径；重复下令反而会重置路径。
-      if (role !== 'capture') return false;
-      if (distance(u, order) <= C.match.captureRadius * 0.82) return false;
+      if (role !== 'capture' && role !== 'hive') return false;
+      if (distance(u, order) <= (role === 'hive' ? C.match.contestRadius * 0.88 : C.match.captureRadius * 0.82)) return false;
       // 新规则用 path=null 表示等待错峰 A*，此时绝不能重下指令重置 repath。
       if (u.path == null) return false;
       if (u.path.length === 0) return true;
@@ -408,6 +413,45 @@
     if (!group.length) return;
     issueIfNeeded(state, p, group, { type: 'capture', x: node.x, y: node.y },
       'capture', key, false);
+  }
+
+  function chooseHive(state, p, army) {
+    const main = state.nests[p.id];
+    let best = null, bestScore = Infinity;
+    for (const h of state.map.hives || []) {
+      if (h.owner === p.id) continue;
+      const enemyOwned = h.owner >= 0 && TEAM_OF[h.owner] !== p.team;
+      const danger = nearbyEnemyCount(state, p.id, h.x, h.y, 260);
+      const score = distance(h, main) * .62 + danger * 150 - (enemyOwned ? 110 : 45) +
+        ((h.numericId * 31 + p.id * 17) % 43);
+      if (score < bestScore) { bestScore = score; best = h; }
+    }
+    return best;
+  }
+
+  function updateHiveCapture(state, p, army) {
+    let hive = p.aiHiveTarget ? (state.map.hives || []).find(h => h.id === p.aiHiveTarget) : null;
+    if (hive && hive.owner === p.id) { p.aiHiveTarget = null; hive = null; }
+    const enemyOwned = (state.map.hives || []).some(h => h.owner >= 0 && TEAM_OF[h.owner] !== p.team);
+    if (!hive && ((state.time > 42 && army.length >= 6) || enemyOwned)) {
+      hive = chooseHive(state, p, army);
+      p.aiHiveTarget = hive ? hive.id : null;
+    }
+    if (!hive) return false;
+    const key = hive.id;
+    let group = army.filter(u => u.aiRole === 'hive' && u.aiTarget === key);
+    const desired = hive.owner >= 0 ? 9 : 6;
+    if (group.length < desired) {
+      const chosen = new Set(group.map(u => u.id));
+      const extras = army.filter(u => !chosen.has(u.id) && u.aiRole !== 'defense')
+        .sort((a, b) => distance(a, hive) - distance(b, hive));
+      group = group.concat(extras.slice(0, desired - group.length));
+    }
+    if (!group.length) return false;
+    issueIfNeeded(state, p, group,
+      { type: 'capture', x: hive.x, y: hive.y, targetId: R.targetRef(hive) },
+      'hive', key, false);
+    return true;
   }
 
   function updatePadRally(state, p, army) {
@@ -542,6 +586,10 @@
     if (updatePadRally(state, p, army)) {
       p.aiPlanTarget = null;
       return { mode: 'pad', padId: p.aiRallyPad, economy, production };
+    }
+    if (updateHiveCapture(state, p, army)) {
+      p.aiPlanTarget = null;
+      return { mode: 'hive', hiveId: p.aiHiveTarget, economy, production };
     }
     updateCapture(state, p, army);
     return { mode: 'capture', resourceId: p.aiPlanTarget, economy, production };
