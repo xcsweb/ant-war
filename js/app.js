@@ -8,7 +8,7 @@
   let state = null, renderer = null, input = null, audio = null;
   let running = false, paused = false, playerId = 0, last = 0, acc = 0, simTime = 0;
   let selected = new Set(), context = null, panelCollapsed = false, minimapOpen = false;
-  let tutorialSeen = false, lastHud = 0, lastPanelKey = '', resultShown = false;
+  let tutorialSeen = false, lastHud = 0, lastPanelKey = '', lastContextKey = '', resultShown = false;
 
   function resizeStage() {
     const w = Math.min(window.innerWidth, 520), h = window.innerHeight;
@@ -29,7 +29,7 @@
         $('btn-box').classList.toggle('active', active);
         $('btn-box').setAttribute('aria-pressed', active ? 'true' : 'false');
         $('btn-box').textContent = active ? '框选中' : '框选';
-        $('btn-cancel').classList.toggle('hidden', !active);
+        syncCancelButton();
       },
       onBoxModeHint: () => toast('在地图上拖出矩形，松手选中；完成后自动退出框选'),
       onCamera: () => { if (minimapOpen) drawMinimap(); }
@@ -68,15 +68,11 @@
     bind('btn-sfx', () => { audio.toggleSfx(); syncAudioButtons(); });
     bind('btn-all', selectAll);
     bind('btn-box', () => { input.toggleBoxMode(); if (input.boxMode) dismissTutorial(); });
-    bind('btn-cancel', () => input.setBoxMode(false));
+    bind('btn-cancel', cancelSelection);
+    bind('selection-summary', togglePanel);
     bind('focus-home', () => focusSource(state && state.nests[playerId], true));
     bind('btn-minimap', () => { minimapOpen = !minimapOpen; $('minimap').classList.toggle('hidden', !minimapOpen); $('btn-minimap').textContent = minimapOpen ? '×' : '图'; drawMinimap(); });
-    bind('panel-collapse', () => {
-      panelCollapsed = !panelCollapsed;
-      $('bottom-panel').classList.toggle('collapsed', panelCollapsed);
-      $('army-tools').classList.toggle('panel-collapsed', panelCollapsed);
-      $('panel-collapse').setAttribute('aria-label', panelCollapsed ? '展开面板' : '收起面板');
-    });
+    bind('panel-collapse', () => setPanelCollapsed(!panelCollapsed));
     bind('btn-upgrade', upgradeSelected);
     bind('close-tutorial', () => { $('tutorial').classList.add('hidden'); tutorialSeen = true; });
     $('team-blue').addEventListener('click', chipFocus);
@@ -91,14 +87,14 @@
 
   function resetGame(toMenu) {
     state = R.createState({ seed: (Date.now() % 100000) + Math.floor(Math.random() * 999) });
-    selected = new Set(); context = null; panelCollapsed = false; paused = false; running = !toMenu; simTime = 0; acc = 0; lastPanelKey = ''; resultShown = false;
+    selected = new Set(); context = null; panelCollapsed = false; paused = false; running = !toMenu; simTime = 0; acc = 0; lastPanelKey = ''; lastContextKey = ''; resultShown = false;
     renderer.setState(state);
     renderer.selected = selected;
     renderer.events = [];
     $('menu').classList.toggle('hidden', !toMenu);
     $('pause-modal').classList.add('hidden'); $('result-modal').classList.add('hidden'); $('help-modal').classList.add('hidden');
     $('bottom-panel').classList.add('hidden'); $('army-tools').classList.toggle('hidden', toMenu);
-    $('panel-collapse').classList.remove('collapsed'); $('bottom-panel').classList.remove('collapsed');
+    setPanelCollapsed(false);
     syncAudioButtons();
     if (input) input.setBoxMode(false);
     if (!toMenu && running) audio.startBgm(); else audio.pauseBgm();
@@ -171,15 +167,39 @@
 
   function toast(text) { const el = $('toast'); el.textContent = text; el.classList.remove('hidden'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.add('hidden'), 2200); }
 
+  function syncCancelButton() {
+    const active = selected.size > 0;
+    $('btn-cancel').classList.toggle('hidden', !active);
+    $('btn-cancel').setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  function cancelSelection() {
+    selected.clear(); context = null;
+    if (input) input.setBoxMode(false);
+    syncSelection(); syncCancelButton(); updateHud(true);
+    toast('已取消选中');
+  }
+  function setPanelCollapsed(collapsed) {
+    panelCollapsed = !!collapsed;
+    $('bottom-panel').classList.toggle('collapsed', panelCollapsed);
+    $('panel-collapse').setAttribute('aria-label', panelCollapsed ? '展开面板' : '收起面板');
+    $('panel-collapse').textContent = panelCollapsed ? '⌃' : '⌄';
+    $('selection-summary').setAttribute('aria-expanded', panelCollapsed ? 'false' : 'true');
+    $('army-tools').classList.toggle('panel-collapsed', panelCollapsed);
+  }
+  function togglePanel() { setPanelCollapsed(!panelCollapsed); }
   function syncSelection() { if (renderer) renderer.selected = selected; }
   function dismissTutorial() { if (!tutorialSeen) { tutorialSeen = true; $('tutorial').classList.add('hidden'); } }
   function selectAll() {
     if (!state || state.ended) return;
     dismissTutorial();
-    selected = new Set(R.allOwnIds(state, playerId)); context = null; syncSelection(); updateHud(true); audio.beep('click');
+    selected = new Set(R.allOwnIds(state, playerId)); context = null; setPanelCollapsed(false); syncSelection(); syncCancelButton(); updateHud(true); audio.beep('click');
     toast(`已选择 ${selected.size} 只蚂蚁 · 点地面移动，点敌人进攻`);
   }
-  function selectNest(n) { if (!n) return; selected.clear(); context = { type: 'nest', id: n.id }; syncSelection(); updateHud(true); }
+  function selectNest(n) {
+    if (!n) return;
+    selected.clear(); context = { type: 'nest', id: n.id };
+    setPanelCollapsed(false); syncSelection(); syncCancelButton(); updateHud(true);
+  }
   function sourceFromContext() { return context && context.type === 'nest' ? R.sourceOf(state, context.id) : null; }
 
   function boxSelect(rect, meta) {
@@ -189,7 +209,7 @@
     const top = rect.top ?? rect.y1, bottom = rect.bottom ?? rect.y2;
     for (const u of state.units) if (u.alive && u.playerId === playerId && u.x >= left && u.x <= right && u.y >= top && u.y <= bottom) ids.push(u.id);
     if (!ids.length) toast('没有框到己方蚂蚁；点“全军”可直接选择全部');
-    selected = new Set(ids.slice(0, C.match.maxSelection)); context = null; syncSelection(); updateHud(true);
+    selected = new Set(ids.slice(0, C.match.maxSelection)); context = null; setPanelCollapsed(false); syncSelection(); syncCancelButton(); updateHud(true);
     if (ids.length) { audio.beep('click'); toast(`已框选 ${ids.length} 只 · 点地面移动，点敌人进攻`); }
   }
 
@@ -231,16 +251,17 @@
     if (!state || state.ended || paused) return;
     target = pickWorld(w, selected.size > 0);
     const ownSource = target && (target.kind === 'nest' || target.kind === 'building' || target.kind === 'hive') && target.playerId === playerId ? target : null;
-    if (ownSource) { selectNest(ownSource); focusSource(ownSource, false); return; }
+    if (ownSource && !selected.size) { selectNest(ownSource); focusSource(ownSource, false); return; }
+    if (ownSource && selected.size) { commandAt(w, null); return; }
     if (target && target.entity === 'hive') {
       if (selected.size) commandAt(w, target);
-      else { context = { type: 'hive', id: target.id }; selected.clear(); syncSelection(); updateHud(true); }
+      else { context = { type: 'hive', id: target.id }; setPanelCollapsed(false); syncSelection(); syncCancelButton(); updateHud(true); }
       return;
     }
     if (target && (target.entity === 'resource' || target.entity === 'pad' || target.entity === 'gate')) {
       if (selected.size) { commandAt(w, target); return; }
       context = { type: target.entity, id: target.id };
-      selected.clear(); syncSelection(); updateHud(true); return;
+      setPanelCollapsed(false); syncSelection(); syncCancelButton(); updateHud(true); return;
     }
     if (target && target.kind === 'nest') {
       if (selected.size) commandAt(w, target); else { context = { type: 'inspect', id: target.id }; selected.clear(); updateHud(true); }
@@ -252,8 +273,9 @@
     }
     if (target && target.kind === 'unit') {
       if (target.playerId === playerId) {
-        if (selected.size > 1 && selected.has(target.id)) commandAt(w, null);
-        else { selected = new Set([target.id]); context = null; syncSelection(); updateHud(true); }
+        // 已有选中部队时，点己方蚂蚁只是下令到该处，不能把整个选择替换成一只。
+        if (selected.size) commandAt(w, null);
+        else { selected = new Set([target.id]); context = null; setPanelCollapsed(false); syncSelection(); syncCancelButton(); updateHud(true); }
         return;
       }
       if (selected.size) { commandAt(w, target); return; }
@@ -341,27 +363,33 @@
       }
       syncSelection();
     }
+    syncCancelButton();
     if (selected.size) {
-      lastPanelKey = '';
-      panel.classList.remove('hidden'); $('army-tools').classList.remove('hidden'); $('army-tools').classList.add('compact');
+      lastPanelKey = ''; lastContextKey = '';
+      panel.classList.remove('hidden'); $('army-tools').classList.remove('hidden');
       const counts = {};
       selected.forEach(id => { const u = state.units.find(x => x.id === id); if (u) counts[u.type] = (counts[u.type] || 0) + 1; });
       const summary = Object.entries(counts).map(([type, n]) => `${C.units[type].name}×${n}`).join(' · ');
       $('selection-title').textContent = `已选 ${selected.size} 只蚂蚁`;
       $('selection-detail').textContent = summary || '点地面移动 · 点敌人进攻';
       $('selection-count').textContent = `${selected.size}`;
+      $('selection-orders').classList.remove('hidden');
+      $('selection-orders').innerHTML = '<b>连续下令：</b>点地面移动，点敌人进攻，点蜜露/虫巢占领；再次点击会替换为新的目标。右侧“取消选中”后不再接受指挥。';
       $('nest-growth').classList.add('hidden'); $('train-grid').classList.add('hidden'); $('queue-line').classList.add('hidden'); $('context-actions').classList.add('hidden');
       return;
     }
-    if (!context) { panel.classList.add('hidden'); $('army-tools').classList.remove('compact', 'panel-collapsed'); return; }
-    panel.classList.remove('hidden'); $('army-tools').classList.remove('compact');
-    $('army-tools').classList.toggle('panel-collapsed', panel.classList.contains('collapsed'));
+    $('selection-orders').classList.add('hidden');
+    if (!context) { panel.classList.add('hidden'); return; }
+    panel.classList.remove('hidden');
+    const contextKey = `${context.type}:${context.id}`;
+    if (contextKey !== lastContextKey) setPanelCollapsed(false);
     if (context.type === 'nest') renderNestPanel();
     else if (context.type === 'hive') renderHivePanel();
     else if (context.type === 'resource') renderResourcePanel();
     else if (context.type === 'pad') renderPadPanel();
     else if (context.type === 'gate') renderGatePanel();
     else renderInspectPanel();
+    lastContextKey = contextKey;
   }
 
   function renderTeams() {

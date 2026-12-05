@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"/>
 <meta name="theme-color" content="#17101f"/>
 <title>蚂蚁战争：六巢争霸</title>
-<link rel="stylesheet" href="style.css?v=hive2"/>
+<link rel="stylesheet" href="style.css?v=control3"/>
 </head>
 <body>
 <div id="viewport">
@@ -32,6 +32,11 @@
         <button id="btn-bgm" class="mini-btn sound-btn" aria-label="背景音乐开关">♪</button>
         <button id="btn-sfx" class="mini-btn sound-btn" aria-label="音效开关">声</button>
       </div>
+      <div id="army-tools" class="army-tools">
+        <button id="btn-all" class="mini-btn army-btn">全军</button>
+        <button id="btn-box" class="mini-btn army-btn box-btn" aria-pressed="false">框选</button>
+        <button id="btn-cancel" class="mini-btn army-btn cancel-btn hidden">取消选中</button>
+      </div>
     </div>
 
     <div id="signals" class="hud"></div>
@@ -40,18 +45,13 @@
       <div><b>拖动看路，双指缩放；框选需点“框选”</b><span>全军选蚁群，点蜜露或虫巢占领</span></div><button id="close-tutorial" aria-label="关闭教程">×</button>
     </div>
 
-    <div id="army-tools" class="hud">
-      <button id="btn-all" class="tool-btn">全军</button>
-      <button id="btn-box" class="tool-btn box-btn" aria-pressed="false">框选</button>
-      <button id="btn-cancel" class="tool-btn cancel-btn hidden">取消</button>
-    </div>
-
     <div id="bottom-panel" class="hud hidden">
       <button id="panel-collapse" aria-label="收起面板">⌄</button>
       <div id="selection-summary">
         <div><b id="selection-title">主巢 · 1级</b><small id="selection-detail">升级蚁巢可解锁高阶蚂蚁</small></div>
         <div id="selection-count">1级</div>
       </div>
+      <div id="selection-orders" class="selection-orders hidden"></div>
       <div id="nest-growth" class="growth-row hidden">
         <div class="growth-hp"><i id="nest-hp-bar"></i></div>
         <button id="btn-upgrade" class="upgrade-btn">升级</button>
@@ -121,13 +121,13 @@
     <div id="frenzy-banner" class="announce hidden"><b>信息素狂潮</b><span>蜜露产出提高，主巢受到伤害增加</span></div>
   </div>
 </div>
-<script src="js/config.js?v=hive2"></script>
-<script src="js/map.js?v=hive2"></script>
-<script src="js/rules.js?v=hive2"></script>
-<script src="js/ai.js?v=hive2"></script>
-<script src="js/audio.js?v=hive2"></script>
-<script src="js/render.js?v=hive2"></script>
-<script src="js/input.js?v=hive2"></script>
-<script src="js/app.js?v=hive2"></script>
+<script src="js/config.js?v=control3"></script>
+<script src="js/map.js?v=control3"></script>
+<script src="js/rules.js?v=control3"></script>
+<script src="js/ai.js?v=control3"></script>
+<script src="js/audio.js?v=control3"></script>
+<script src="js/render.js?v=control3"></script>
+<script src="js/input.js?v=control3"></script>
+<script src="js/app.js?v=control3"></script>
 </body>
 </html>

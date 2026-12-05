@@ -46,23 +46,23 @@ button:disabled{opacity:.42;cursor:not-allowed;filter:grayscale(.5)}
 .sound-btn.off{opacity:.48;color:#aaa0b0;text-decoration:line-through}
 #game.box-mode{cursor:crosshair}
 
-/* 全军按钮放在右下拇指热区，但只有一个 */
-#army-tools{left:11px;bottom:calc(194px + var(--safe-bottom));display:flex;flex-direction:row;gap:6px;transition:bottom .16s ease}
-#army-tools.panel-collapsed{bottom:calc(62px + var(--safe-bottom))}
-#army-tools.compact .tool-btn{min-width:52px;min-height:44px;opacity:.9}
-.tool-btn{min-width:58px;min-height:46px;padding:0 10px;border-radius:15px;background:rgba(26,54,53,.94);border:1.5px solid #6be0c488;font-size:12px;font-weight:1000;box-shadow:0 5px 12px #0005}
+/* 选兵工具与地图工具统一放在右侧，不随底部面板移动。 */
+.army-tools{display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin-top:4px}
+.army-btn{width:64px;min-width:64px;min-height:42px;height:42px;font-size:12px;border-radius:13px}
 .box-btn{background:rgba(43,37,65,.95);border-color:#b7a0e588}
 .box-btn.active{background:#73552d;border-color:#ffd45c;color:#fff0b0}
-.cancel-btn{background:rgba(74,38,48,.96);border-color:#ff9b9188}
+.cancel-btn{background:rgba(74,38,48,.96);border-color:#ff9b9188;font-size:11px}
 
 /* 单一底部托盘：最大高度约 27vh，可折叠 */
 #bottom-panel{left:8px;right:8px;bottom:calc(7px + var(--safe-bottom));max-height:27vh;padding:8px 10px 7px;border-radius:19px;background:linear-gradient(180deg,rgba(46,32,55,.98),rgba(22,15,29,.98));border:1.5px solid rgba(211,182,255,.25);box-shadow:0 -8px 30px #0007;pointer-events:auto;overflow:hidden}
 #panel-collapse{position:absolute;right:5px;top:2px;width:44px;height:44px;background:none;color:#c6b6ce;font-size:20px;z-index:2}
-#selection-summary{display:flex;align-items:center;justify-content:space-between;min-height:30px;gap:38px;padding-right:30px}
+#selection-summary{display:flex;align-items:center;justify-content:space-between;min-height:38px;gap:38px;padding-right:30px;cursor:pointer;pointer-events:auto}
 #selection-summary>div:first-child{display:flex;flex-direction:column;gap:1px;min-width:0}
 #selection-title{font-size:13px;font-weight:1000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #selection-detail{font-size:9px;color:#b9a9c0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #selection-count{position:absolute;right:52px;top:8px;min-width:30px;height:24px;padding:0 7px;border-radius:8px;background:#15101e;color:var(--mint);display:grid;place-items:center;font-size:11px;font-weight:1000}
+.selection-orders{margin:4px 0 3px;padding:9px 10px;border-radius:10px;background:rgba(76,112,101,.24);border:1px solid rgba(111,224,196,.2);color:#c9eee3;font-size:10px;line-height:1.5}
+.selection-orders b{color:#ffe28a}
 .growth-row{display:grid;grid-template-columns:1fr 88px;align-items:center;gap:8px;margin:3px 0 6px}
 .growth-hp{height:8px;border-radius:6px;background:#100b15;overflow:hidden}
 .growth-hp i{display:block;height:100%;background:linear-gradient(90deg,#58cbb5,#a2ed8c);border-radius:6px}
@@ -81,13 +81,15 @@ button:disabled{opacity:.42;cursor:not-allowed;filter:grayscale(.5)}
 .unit-btn.locked{filter:saturate(.35);opacity:.62}
 .unit-btn .lock-note{position:absolute;inset:auto 3px 3px auto;font-size:8px;color:#ffe49a}
 .queue-line{height:14px;margin-top:4px;font-size:8px;color:#a99ab3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
-#bottom-panel.collapsed .growth-row,#bottom-panel.collapsed .context-row,#bottom-panel.collapsed .train-grid,#bottom-panel.collapsed .queue-line{display:none!important}
+#bottom-panel.collapsed .growth-row,#bottom-panel.collapsed .context-row,#bottom-panel.collapsed .train-grid,#bottom-panel.collapsed .queue-line,#bottom-panel.collapsed .selection-orders{display:none!important}
 #bottom-panel.collapsed{padding-bottom:5px}
+#army-tools.panel-collapsed{margin-bottom:0}
 #bottom-panel.collapsed #panel-collapse{transform:rotate(180deg)}
 
 /* 提示 */
-#toast{left:50%;top:calc(100px + var(--safe-top));transform:translateX(-50%);max-width:82%;padding:8px 13px;border-radius:12px;background:rgba(20,13,28,.94);border:1px solid #ffd45c66;color:#fff1c4;font-size:11px;font-weight:800;text-align:center;z-index:10}
-#tutorial{left:12px;right:78px;bottom:calc(198px + var(--safe-bottom));padding:7px 8px;border-radius:14px;background:rgba(17,25,29,.97);border:1px solid #69dbc455;display:flex;align-items:center;gap:6px;text-align:left}
+#toast{left:50%;top:calc(128px + var(--safe-top));transform:translateX(-50%);max-width:min(330px,76vw);padding:7px 12px;border-radius:12px;background:rgba(20,13,28,.94);border:1px solid #ffd45c66;color:#fff1c4;font-size:11px;font-weight:800;text-align:center;z-index:10;pointer-events:none;white-space:nowrap}
+#tutorial{right:82px;bottom:calc(194px + var(--safe-bottom));max-width:min(310px,calc(100vw - 160px));padding:7px 8px;border-radius:14px;background:rgba(17,25,29,.97);border:1px solid #69dbc455;display:flex;align-items:center;gap:6px;text-align:left;pointer-events:auto}
+#bottom-panel:not(.hidden)~#tutorial{bottom:calc(194px + var(--safe-bottom))}
 #tutorial>div{display:flex;flex-direction:column;gap:2px;min-width:0}
 #tutorial b{font-size:11px;color:#a5f8e4}#tutorial span{font-size:9px;color:#d6d4df;line-height:1.35}
 #tutorial button{flex:none;width:44px;height:44px;background:#32766a;border-radius:12px;font-size:22px}
