@@ -1,78 +1,210 @@
-/* 对称地图与粗网格 A*。无 DOM 依赖。 */
+/* 有机区域 + 走廊网格 A*。无 DOM 依赖，渲染与命中共用几何。 */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./config.js'));
   else root.AntMap = factory(root.AntConfig);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (C) {
   'use strict';
 
-  const CELL = 40;
-  const lanes = [250, 700, 1150];
+  const CELL = 32;
+
+  function polygon(cx, cy, rx, ry, seed, points, irregularity) {
+    const out = [];
+    for (let i = 0; i < points; i++) {
+      const a = i / points * Math.PI * 2;
+      const wave = Math.sin(a * 3 + seed * 1.7) * 0.55 + Math.sin(a * 5 - seed) * 0.25;
+      const r = 1 + wave * irregularity;
+      out.push({ x: cx + Math.cos(a) * rx * r, y: cy + Math.sin(a) * ry * r });
+    }
+    return out;
+  }
+
+  function pointInPolygon(x, y, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const a = poly[i], b = poly[j];
+      if (((a.y > y) !== (b.y > y)) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+    }
+    return inside;
+  }
+
+  function distToSegment(x, y, a, b) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const l2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / l2));
+    return Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t));
+  }
+
+  function makeWorldGeometry() {
+    const regions = [];
+    const addRegion = (id, x, y, rx, ry, seed, irregularity) => {
+      regions.push({ id, polygon: polygon(x, y, rx, ry, seed || 1, 22, irregularity == null ? 0.13 : irregularity), x, y, rx, ry });
+    };
+    C.players.forEach((p, i) => addRegion('home' + i, p.x, p.y, 285, 245, i + 2, .12));
+    addRegion('bottom-hub', 1200, 2600, 340, 285, 8, .16);
+    addRegion('top-hub', 1200, 1000, 340, 280, 9, .16);
+    addRegion('central', 1200, 1800, 470, 570, 10, .17);
+    addRegion('left-mid', 500, 1900, 280, 390, 11, .18);
+    addRegion('right-mid', 1900, 1900, 280, 390, 12, .18);
+    addRegion('left-low', 610, 2820, 225, 250, 13, .16);
+    addRegion('right-low', 1790, 2820, 225, 250, 14, .16);
+    addRegion('left-high', 610, 790, 230, 260, 15, .16);
+    addRegion('right-high', 1790, 790, 230, 260, 16, .16);
+    addRegion('left-cave', 230, 1500, 185, 235, 17, .2);
+    addRegion('right-cave', 2170, 2100, 185, 235, 18, .2);
+
+    const corridors = [];
+    const road = (id, points, width) => corridors.push({ id, points, width: width || 150 });
+    road('r0', [{ x: 360, y: 3150 }, { x: 500, y: 2960 }, { x: 610, y: 2820 }], 165);
+    road('r1', [{ x: 1200, y: 3300 }, { x: 1200, y: 2600 }], 175);
+    road('r2', [{ x: 2040, y: 3150 }, { x: 1900, y: 2960 }, { x: 1790, y: 2820 }], 165);
+    road('r3', [{ x: 610, y: 2820 }, { x: 900, y: 2630 }, { x: 1200, y: 2600 }], 155);
+    road('r4', [{ x: 1790, y: 2820 }, { x: 1500, y: 2630 }, { x: 1200, y: 2600 }], 155);
+    road('r5', [{ x: 610, y: 2820 }, { x: 480, y: 2350 }, { x: 500, y: 1900 }], 150);
+    road('r6', [{ x: 1790, y: 2820 }, { x: 1920, y: 2350 }, { x: 1900, y: 1900 }], 150);
+    road('r7', [{ x: 1200, y: 2600 }, { x: 1200, y: 2180 }, { x: 1200, y: 1800 }], 180);
+    road('r8', [{ x: 500, y: 1900 }, { x: 800, y: 1800 }, { x: 1200, y: 1800 }], 165);
+    road('r9', [{ x: 1900, y: 1900 }, { x: 1600, y: 1800 }, { x: 1200, y: 1800 }], 165);
+    road('r10', [{ x: 500, y: 1900 }, { x: 470, y: 1300 }, { x: 610, y: 790 }], 150);
+    road('r11', [{ x: 1900, y: 1900 }, { x: 1930, y: 1300 }, { x: 1790, y: 790 }], 150);
+    road('r12', [{ x: 1200, y: 1800 }, { x: 1200, y: 1350 }, { x: 1200, y: 1000 }], 180);
+    road('r13', [{ x: 610, y: 790 }, { x: 900, y: 980 }, { x: 1200, y: 1000 }], 155);
+    road('r14', [{ x: 1790, y: 790 }, { x: 1500, y: 980 }, { x: 1200, y: 1000 }], 155);
+    road('r15', [{ x: 360, y: 450 }, { x: 500, y: 620 }, { x: 610, y: 790 }], 165);
+    road('r16', [{ x: 1200, y: 300 }, { x: 1200, y: 620 }, { x: 1200, y: 1000 }], 175);
+    road('r17', [{ x: 2040, y: 450 }, { x: 1900, y: 620 }, { x: 1790, y: 790 }], 165);
+    road('r18', [{ x: 500, y: 1900 }, { x: 300, y: 1660 }, { x: 230, y: 1500 }], 125);
+    road('r19', [{ x: 1900, y: 1900 }, { x: 2100, y: 2020 }, { x: 2170, y: 2100 }], 125);
+    return { regions, corridors };
+  }
 
   function makeResources() {
     const list = [];
-    let id = 0;
-    function add(x, y, kind, owner) {
-      list.push({ id: id++, key: 'r' + id, x, y, kind: kind || 'normal', owner: owner == null ? -1 : owner, building: null, capture: null, firstBonus: owner >= 0, home: owner >= 0 });
-    }
-    lanes.forEach((x, i) => {
-      add(x, 1690, 'home', i);
-      add(x, 510, 'home', i + 3);
-      add(x, 1400, 'normal', -1);
-      add(x, 800, 'normal', -1);
+    const add = (x, y, owner, richness) => list.push({
+      id: list.length, key: 'r' + list.length, x, y,
+      entity: 'resource', richness: richness || 'normal', owner: owner == null ? -1 : owner,
+      capture: null, home: owner >= 0
     });
-    add(430, 1100, 'rich', -1);
-    add(700, 1100, 'rich', -1);
-    add(970, 1100, 'rich', -1);
+    const homes = [
+      [360, 3150], [1200, 3300], [2040, 3150],
+      [2040, 450], [1200, 300], [360, 450]
+    ];
+    homes.forEach((h, i) => {
+      add(h[0] - 145, h[1] + 90, i, 'home');
+      add(h[0] + 155, h[1] + 75, -1, 'normal');
+      add(h[0], h[1] - 175, -1, 'normal');
+    });
+    [
+      [930, 2580], [1470, 2580], [700, 2380], [1700, 2380],
+      [790, 1940], [1610, 1940], [1040, 2050], [1360, 2050],
+      [1030, 1600], [1370, 1600], [1200, 1800],
+      [770, 1030], [1630, 1030], [930, 850], [1470, 850],
+      [300, 1500], [2100, 2100], [500, 1350], [1900, 1350],
+      [420, 2770], [1980, 2770], [420, 820], [1980, 820]
+    ].forEach((p, i) => add(p[0], p[1], -1, i === 10 ? 'rich' : 'normal'));
+    list.forEach(n => { if (n.richness === 'home') n.home = true; });
     return list;
   }
 
-  function makeObstacles() {
+  function makeBuildPads() {
     const list = [];
-    const rocks = [
-      [465, 1810, 54, 78], [935, 1810, 54, 78],
-      [470, 1510, 62, 92], [930, 1510, 62, 92],
-      [465, 1260, 48, 66], [935, 1260, 48, 66],
-      [465, 940, 58, 82], [935, 940, 58, 82],
-      [470, 690, 62, 88], [930, 690, 62, 88],
-      [475, 390, 50, 70], [925, 390, 50, 70],
-      [155, 1240, 38, 56], [1245, 960, 38, 56],
-      [160, 880, 32, 46], [1240, 1320, 32, 46]
-    ];
-    rocks.forEach((r, i) => list.push({ id: i, x: r[0], y: r[1], rx: r[2], ry: r[3] }));
+    const add = (x, y, home) => list.push({ id: list.length, key: 'pad' + list.length, entity: 'pad', x, y, home: home == null ? -1 : home });
+    [
+      [225, 3030], [495, 3030], [1050, 3150], [1350, 3150], [1905, 3030], [2175, 3030],
+      [2175, 570], [1905, 570], [1350, 450], [1050, 450], [495, 570], [225, 570],
+      [650, 2070], [1750, 2070], [1030, 2320], [1370, 2320],
+      [1030, 1280], [1370, 1280], [700, 850], [1700, 850]
+    ].forEach((p, i) => add(p[0], p[1], i < 12 ? Math.floor(i / 2) : -1));
     return list;
+  }
+
+  function makeGates() {
+    const defs = [
+      ['g0', 1200, 2325, 0, 88, 110, '中央南门', 'south-wall'],
+      ['g1', 560, 2325, 0, 82, 130, '西侧南门', 'south-wall'],
+      ['g2', 1840, 2325, 0, 82, 150, '东侧南门', 'south-wall'],
+      ['g3', 1200, 1350, 0, 88, 170, '中央北门', 'north-wall'],
+      ['g4', 520, 1350, 0, 82, 140, '西侧北门', 'north-wall'],
+      ['g5', 1880, 1350, 0, 82, 160, '东侧北门', 'north-wall']
+    ];
+    return defs.map(g => ({
+      id: g[0], x: g[1], y: g[2], angle: g[3], halfWidth: g[4], thickness: 26,
+      entity: 'gate', cost: g[5], name: g[6], wall: g[7], open: false, openedBy: null
+    }));
+  }
+
+  function makeBarriers() {
+    return [
+      { id: 'south-wall', x1: 260, x2: 2140, y: 2325, thickness: 30 },
+      { id: 'north-wall', x1: 260, x2: 2140, y: 1350, thickness: 30 }
+    ];
   }
 
   function createMap() {
+    const { regions, corridors } = makeWorldGeometry();
     const resources = makeResources();
-    const obstacles = makeObstacles();
-    const nests = C.players.map(p => ({ id: 'n' + p.id, playerId: p.id, x: p.x, y: p.y, radius: 54 }));
+    const buildPads = makeBuildPads();
+    const gates = makeGates();
+    const barriers = makeBarriers();
+    const nests = C.players.map(p => ({ id: 'nest:' + p.id, playerId: p.id, x: p.x, y: p.y, radius: 58 }));
     const cols = Math.ceil(C.world.width / CELL);
     const rows = Math.ceil(C.world.height / CELL);
-    const blocked = new Uint8Array(cols * rows);
 
-    obstacles.forEach(o => {
-      const pad = 19;
-      const minX = Math.floor((o.x - o.rx - pad) / CELL);
-      const maxX = Math.ceil((o.x + o.rx + pad) / CELL);
-      const minY = Math.floor((o.y - o.ry - pad) / CELL);
-      const maxY = Math.ceil((o.y + o.ry + pad) / CELL);
-      for (let y = Math.max(0, minY); y <= Math.min(rows - 1, maxY); y++) {
-        for (let x = Math.max(0, minX); x <= Math.min(cols - 1, maxX); x++) {
-          const wx = x * CELL + CELL / 2, wy = y * CELL + CELL / 2;
-          const dx = (wx - o.x) / (o.rx + pad), dy = (wy - o.y) / (o.ry + pad);
-          if (dx * dx + dy * dy <= 1) blocked[y * cols + x] = 1;
+    function insideOrganic(x, y) {
+      for (const r of regions) if (pointInPolygon(x, y, r.polygon)) return true;
+      for (const road of corridors) {
+        for (let i = 1; i < road.points.length; i++) {
+          if (distToSegment(x, y, road.points[i - 1], road.points[i]) <= road.width / 2) return true;
         }
       }
-    });
+      return false;
+    }
 
-    // 巢区、资源点和道路周围始终可行走，避免椭圆障碍误伤关键节点。
-    nests.concat(resources).forEach(n => {
-      const cx = Math.floor(n.x / CELL), cy = Math.floor(n.y / CELL);
-      const rad = n.radius ? Math.ceil((n.radius + 24) / CELL) : 2;
-      for (let y = Math.max(0, cy - rad); y <= Math.min(rows - 1, cy + rad); y++) {
-        for (let x = Math.max(0, cx - rad); x <= Math.min(cols - 1, cx + rad); x++) {
-          const wx = x * CELL + CELL / 2, wy = y * CELL + CELL / 2;
-          if (Math.hypot(wx - n.x, wy - n.y) < (n.radius || 58) + 26) blocked[y * cols + x] = 0;
+    function gateBlocks(g, x, y) {
+      if (g.open) return false;
+      const dx = x - g.x, dy = y - g.y;
+      const c = Math.cos(g.angle), s = Math.sin(g.angle);
+      // local x follows the gate; local y crosses the passage.
+      const along = dx * c + dy * s;
+      const across = -dx * s + dy * c;
+      return Math.abs(along) <= g.thickness + 12 && Math.abs(across) <= g.halfWidth;
+    }
+
+    function barrierBlocks(b, x, y) {
+      if (Math.abs(y - b.y) > b.thickness) return false;
+      if (x < b.x1 || x > b.x2) return false;
+      // 墙上的每个门洞只由对应出口控制；其余岩墙不可绕行穿过。
+      for (const g of gates) {
+        if (g.wall !== b.id) continue;
+        if (Math.abs(x - g.x) <= g.halfWidth && !g.open) return true;
+        if (Math.abs(x - g.x) <= g.halfWidth && g.open) return false;
+      }
+      return true;
+    }
+
+    function isWalkable(x, y, ignoreGates) {
+      if (x < 25 || y < 25 || x > C.world.width - 25 || y > C.world.height - 25) return false;
+      if (!insideOrganic(x, y)) return false;
+      if (!ignoreGates) {
+        for (const b of barriers) if (barrierBlocks(b, x, y)) return false;
+        for (const g of gates) if (gateBlocks(g, x, y)) return false;
+      }
+      return true;
+    }
+
+    const blocked = new Uint8Array(cols * rows);
+    for (let cy = 0; cy < rows; cy++) {
+      for (let cx = 0; cx < cols; cx++) {
+        if (!insideOrganic(cx * CELL + CELL / 2, cy * CELL + CELL / 2)) blocked[cy * cols + cx] = 1;
+      }
+    }
+
+    // 主巢、资源点和基座附近清理出圆形安全区，避免网格边缘卡住出兵。
+    nests.concat(resources, buildPads).forEach(n => {
+      const rad = n.radius ? Math.ceil((n.radius + 30) / CELL) : 3;
+      const ccx = Math.floor(n.x / CELL), ccy = Math.floor(n.y / CELL);
+      for (let y = Math.max(0, ccy - rad); y <= Math.min(rows - 1, ccy + rad); y++) {
+        for (let x = Math.max(0, ccx - rad); x <= Math.min(cols - 1, ccx + rad); x++) {
+          if (Math.hypot(x * CELL + CELL / 2 - n.x, y * CELL + CELL / 2 - n.y) < (n.radius || 62) + 22) blocked[y * cols + x] = 0;
         }
       }
     });
@@ -81,7 +213,11 @@
       return { x: Math.max(0, Math.min(cols - 1, Math.floor(x / CELL))), y: Math.max(0, Math.min(rows - 1, Math.floor(y / CELL))) };
     }
     function worldAt(cx, cy) { return { x: cx * CELL + CELL / 2, y: cy * CELL + CELL / 2 }; }
-    function passable(cx, cy) { return cx >= 0 && cy >= 0 && cx < cols && cy < rows && !blocked[cy * cols + cx]; }
+    function passable(cx, cy) {
+      if (cx < 0 || cy < 0 || cx >= cols || cy >= rows || blocked[cy * cols + cx]) return false;
+      const p = worldAt(cx, cy);
+      return isWalkable(p.x, p.y);
+    }
 
     class MinHeap {
       constructor() { this.a = []; }
@@ -98,30 +234,27 @@
     }
 
     const pathCache = new Map();
-    function findPath(sx, sy, tx, ty) {
-      const start = cellAt(sx, sy), goal = cellAt(tx, ty);
-      let sk = start.y * cols + start.x, gk = goal.y * cols + goal.x;
-      if (!passable(start.x, start.y)) {
-        let best = null, bd = Infinity;
-        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
-          const x = start.x + dx, y = start.y + dy;
-          if (passable(x, y)) { const d = dx * dx + dy * dy; if (d < bd) { bd = d; best = { x, y }; } }
+    let pathVersion = 0;
+    function invalidatePaths() { pathVersion++; pathCache.clear(); }
+    function nearestPassable(cell) {
+      if (passable(cell.x, cell.y)) return cell;
+      for (let r = 1; r <= 5; r++) {
+        for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+          const x = cell.x + dx, y = cell.y + dy;
+          if (passable(x, y)) return { x, y };
         }
-        if (!best) return [];
-        start.x = best.x; start.y = best.y; sk = start.y * cols + start.x;
       }
-      if (!passable(goal.x, goal.y)) {
-        let best = null, bd = Infinity;
-        for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
-          const x = goal.x + dx, y = goal.y + dy;
-          if (passable(x, y)) { const d = dx * dx + dy * dy; if (d < bd) { bd = d; best = { x, y }; } }
-        }
-        if (!best) return [];
-        goal.x = best.x; goal.y = best.y; gk = goal.y * cols + goal.x;
-      }
-      const key = sk + '>' + gk;
-      if (pathCache.has(key)) return pathCache.get(key).map(p => ({ x: p.x, y: p.y }));
+      return null;
+    }
 
+    function findPath(sx, sy, tx, ty) {
+      let start = nearestPassable(cellAt(sx, sy));
+      let goal = nearestPassable(cellAt(tx, ty));
+      if (!start || !goal) return [];
+      const sk = start.y * cols + start.x, gk = goal.y * cols + goal.x;
+      const key = pathVersion + ':' + sk + '>' + gk;
+      if (pathCache.has(key)) return pathCache.get(key);
       const total = cols * rows;
       const g = new Float32Array(total); g.fill(Infinity);
       const came = new Int32Array(total); came.fill(-1);
@@ -132,7 +265,7 @@
       heap.push({ k: sk, x: start.x, y: start.y, f: heuristic(start.x, start.y) });
       let found = false, iterations = 0;
       const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
-      while (heap.size && iterations++ < 6000) {
+      while (heap.size && iterations++ < 14000) {
         const cur = heap.pop();
         if (closed[cur.k]) continue;
         closed[cur.k] = 1;
@@ -160,31 +293,28 @@
         }
         cells.reverse();
         if (cells.length) cells[cells.length - 1] = { x: tx, y: ty };
-        // 每约 2 个格子取一个路点，减少单位转向抖动。
         path = cells.filter((p, i) => i === cells.length - 1 || i % 2 === 0);
       }
-      if (pathCache.size > 500) pathCache.clear();
+      if (pathCache.size > 700) pathCache.clear();
       pathCache.set(key, path);
-      return path.map(p => ({ x: p.x, y: p.y }));
+      return path;
     }
 
-    // 从每个巢到所有资源点做连通性检查。
+    // 开放全部出口后检查主巢到资源和基座的连通性。
+    gates.forEach(g => { g.open = true; });
     const connectivity = [];
-    const base = nests[0];
-    resources.forEach(r => { connectivity.push({ resource: r.id, reachable: findPath(base.x, base.y, r.x, r.y).length > 0 }); });
+    resources.forEach(r => connectivity.push({ resource: r.id, reachable: findPath(nests[0].x, nests[0].y, r.x, r.y).length > 0 }));
+    buildPads.forEach(p => connectivity.push({ pad: p.id, reachable: findPath(nests[0].x, nests[0].y, p.x, p.y).length > 0 }));
+    gates.forEach(g => { g.open = false; });
+    invalidatePaths();
 
     return {
       width: C.world.width, height: C.world.height, cellSize: CELL, cols, rows,
-      nests, resources, obstacles, lanes, blocked, connectivity,
-      cellAt, worldAt, passable, findPath,
-      roads: [
-        [{ x: 250, y: 1880 }, { x: 250, y: 320 }],
-        [{ x: 700, y: 1980 }, { x: 700, y: 220 }],
-        [{ x: 1150, y: 1880 }, { x: 1150, y: 320 }],
-        [{ x: 250, y: 1100 }, { x: 1150, y: 1100 }]
-      ]
+      nests, resources, buildPads, gates, barriers, regions, corridors, obstacles: [], blocked, connectivity,
+      cellAt, worldAt, passable, isWalkable, gateBlocks, barrierBlocks, findPath, invalidatePaths,
+      roads: corridors.map(r => r.points), pathVersion: () => pathVersion
     };
   }
 
-  return { createMap, CELL };
+  return { createMap, CELL, pointInPolygon, distToSegment };
 });

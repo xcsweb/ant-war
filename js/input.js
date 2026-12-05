@@ -1,8 +1,7 @@
-/* 移动端手势状态机：点击 / 拖图 / 框选 / 双指镜头，统一转换到 390×844 舞台坐标。 */
+/* 移动端手势状态机：点击 / 拖图 / 框选 / 双指镜头，使用真实 CSS 视口坐标。 */
 (function (global) {
   'use strict';
   const C = global.AntConfig;
-  const W = 390, H = 844;
 
   class InputController {
     constructor(canvas, renderer, callbacks) {
@@ -14,7 +13,7 @@
 
     stagePoint(e) {
       const r = this.canvas.getBoundingClientRect();
-      return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H };
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
     }
 
     bind() {
@@ -60,6 +59,8 @@
       this.pointers.clear(); this.gesture = null; this.pinch = null;
       this.renderer.box = null;
     }
+
+    cancel() { this.reset(); }
 
     hitOwnUnit(p) {
       if (!this.cb.getState || !this.cb.getPlayerId) return null;
@@ -154,7 +155,8 @@
       if (g.box) {
         this.finishBox(true, g, p);
       } else if (!g.pan && g.moved <= C.input.tapPixels) {
-        if (g.ownId) {
+        const commanding = this.cb.hasSelection && this.cb.hasSelection();
+        if (g.ownId && !commanding) {
           if (this.cb.onSelectUnit) this.cb.onSelectUnit(g.ownId);
         } else if (this.cb.onWorldTap) {
           const w = this.renderer.screenToWorld(p.x, p.y);

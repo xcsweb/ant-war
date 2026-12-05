@@ -1,503 +1,467 @@
-/* H5 应用层：菜单、HUD、主循环与调试接口。 */
-(function (global) {
+/* H5 控制器：真实视口、单一上下文托盘、三兵种与蚁巢成长。 */
+(function () {
   'use strict';
-  const R = global.AntRules, AI = global.AntAI, Renderer = global.AntRenderer, Input = global.AntInput;
-  const C = R.C;
+  const C = window.AntConfig, R = window.AntRules, AI = window.AntAI, Renderer = window.AntRenderer, Input = window.AntInput, Audio = window.AntAudio;
   const $ = id => document.getElementById(id);
+  const TEAM = C.players.map(p => p.team);
+  const AVATARS = C.factions.map(f => f.avatar);
+  let state = null, renderer = null, input = null, audio = null;
+  let running = false, paused = false, playerId = 0, last = 0, acc = 0, simTime = 0;
+  let selected = new Set(), context = null, panelCollapsed = false, minimapOpen = false;
+  let tutorialSeen = false, lastHud = 0, lastPanelKey = '', resultShown = false;
 
-  class GameApp {
-    constructor() {
-      this.state = R.createState({ seed: 20261205 });
-      this.renderer = new Renderer($('game'));
-      this.renderer.setState(this.state);
-      this.audio = new global.AntAudio(global.localStorage);
-      this.input = new Input($('game'), this.renderer, {
-        getState: () => this.state,
-        getPlayerId: () => 0,
-        onWorldTap: (w, p) => this.worldTap(w, p),
-        onSelectUnit: id => this.selectUnits([id], false),
-        onBoxSelect: (rect, info) => this.boxSelect(rect, info),
-        onLongPress: () => this.toast('已进入框选，拖动后松开'),
-        onCamera: () => { this.uiDirty = true; },
-        onKey: e => this.key(e)
-      });
-      this.selected = new Set();
-      this.selectedNode = null;
-      this.paused = false;
-      this.mode = 'menu';
-      this.accumulator = 0;
-      this.lastTime = performance.now();
-      this.uiTimer = 0;
-      this.toastTimer = 0;
-      this.resultShown = false;
-      this.uiDirty = true;
-      this.bindUI();
-      this.buildTrainButtons();
-      this.renderer.focusPlayer(0);
-      this.selectNest(0);
-      this.resizeHUD();
-      global.addEventListener('resize', () => this.resizeHUD());
-      this.loop = this.loop.bind(this);
-      requestAnimationFrame(this.loop);
-      global.__antWar = this.debugApi();
-      global.__gameReady = true;
+  function resizeStage() {
+    const w = Math.min(window.innerWidth, 520), h = window.innerHeight;
+    const stage = $('stage');
+    stage.style.width = w + 'px'; stage.style.height = h + 'px';
+    if (renderer) renderer.resize();
+  }
+
+  function init() {
+    audio = new Audio(window.localStorage);
+    renderer = new Renderer($('game'), { onMinimap: handleMinimap });
+    resizeStage();
+    input = new Input($('game'), renderer, {
+      getState: () => state, getPlayerId: () => playerId, hasSelection: () => selected.size > 0,
+      onWorldTap: worldTap, onSelectUnit: id => { selected = new Set([id]); context = null; syncSelection(); updateHud(true); },
+      onBoxSelect: (rect, meta) => boxSelect(rect, meta),
+      onCamera: () => { if (minimapOpen) drawMinimap(); }
+    });
+    window.addEventListener('resize', resizeStage);
+    window.addEventListener('orientationchange', () => setTimeout(resizeStage, 120));
+    bindUi();
+    resetGame(true);
+    window.__gameReady = true;
+    requestAnimationFrame(frame);
+  }
+
+  function bind(id, fn) {
+    const el = typeof id === 'string' ? $(id) : id;
+    if (!el) throw new Error('缺少界面元素: ' + id);
+    el.addEventListener('pointerdown', e => e.stopPropagation());
+    el.addEventListener('click', e => { e.stopPropagation(); audio.unlock(); fn(e); });
+  }
+  function bindUi() {
+    bind('btn-start', startGame);
+    bind('btn-help-menu', () => showHelp(true));
+    bind('btn-help-pause', () => showHelp(true));
+    bind('btn-close-help', closeHelp);
+    bind('btn-pause', pauseGame);
+    bind('btn-resume', resumeGame);
+    bind('btn-restart-pause', () => resetGame(false));
+    bind('btn-again', () => resetGame(false));
+    bind('btn-menu-pause', backToMenu);
+    bind('btn-menu-result', backToMenu);
+    bind('btn-mute', () => { const muted = audio.toggle(); $('btn-mute').textContent = '声音：' + (muted ? '关' : '开'); });
+    bind('btn-all', selectAll);
+    bind('focus-home', () => focusSource(state && state.nests[playerId], true));
+    bind('btn-minimap', () => { minimapOpen = !minimapOpen; $('minimap').classList.toggle('hidden', !minimapOpen); $('btn-minimap').textContent = minimapOpen ? '×' : '图'; drawMinimap(); });
+    bind('panel-collapse', () => { panelCollapsed = !panelCollapsed; $('bottom-panel').classList.toggle('collapsed', panelCollapsed); $('panel-collapse').setAttribute('aria-label', panelCollapsed ? '展开面板' : '收起面板'); });
+    bind('btn-upgrade', upgradeSelected);
+    bind('close-tutorial', () => { $('tutorial').classList.add('hidden'); tutorialSeen = true; });
+    $('team-blue').addEventListener('click', chipFocus);
+    $('team-red').addEventListener('click', chipFocus);
+    document.addEventListener('visibilitychange', () => { if (document.hidden && running && !paused && state && !state.ended) pauseGame(); });
+  }
+
+  function chipFocus(e) {
+    const chip = e.target.closest('.player-chip'); if (!chip || !state) return;
+    const n = state.nests[Number(chip.dataset.player)]; if (n) renderer.focus(n.x, n.y, false, .38);
+  }
+
+  function resetGame(toMenu) {
+    state = R.createState({ seed: (Date.now() % 100000) + Math.floor(Math.random() * 999) });
+    selected = new Set(); context = null; panelCollapsed = false; paused = false; running = !toMenu; simTime = 0; acc = 0; lastPanelKey = ''; resultShown = false;
+    renderer.setState(state);
+    renderer.selected = selected;
+    renderer.events = [];
+    $('menu').classList.toggle('hidden', !toMenu);
+    $('pause-modal').classList.add('hidden'); $('result-modal').classList.add('hidden'); $('help-modal').classList.add('hidden');
+    $('bottom-panel').classList.add('hidden'); $('army-tools').classList.toggle('hidden', toMenu);
+    $('panel-collapse').classList.remove('collapsed'); $('bottom-panel').classList.remove('collapsed');
+    $('btn-mute').textContent = '声音：' + (audio.muted ? '关' : '开');
+    const inGameHud = !toMenu;
+    ['top-hud', 'economy', 'right-tools'].forEach(id => $(id).classList.toggle('hidden', !inGameHud));
+    $('tutorial').classList.toggle('hidden', toMenu || tutorialSeen);
+    if (input) { input.enabled = inGameHud; input.cancel(); }
+    if (!toMenu) {
+      renderer.camera = { x: state.nests[playerId].x, y: state.nests[playerId].y - 260, zoom: mobileZoom() };
+      renderer.clampCamera();
+      selectNest(state.nests[playerId]);
+      toast('占领蜜露点，再到圆形基座建小蚁巢');
     }
+    updateHud(true);
+  }
 
-    resizeHUD() {
-      const scale = Math.min(innerWidth / 390, innerHeight / 844);
-      const stageW = 390 * scale, stageH = 844 * scale;
-      const padTop = Math.max(0, (innerHeight - stageH) / 2);
-      const padBottom = padTop;
-      document.documentElement.style.setProperty('--safe-top', (8 + padTop / scale * .15) + 'px');
-      document.documentElement.style.setProperty('--safe-bottom', (6 + padBottom / scale * .08) + 'px');
-    }
+  function mobileZoom() {
+    const h = renderer ? renderer.H : window.innerHeight;
+    return Math.max(.48, Math.min(.68, h / 1250));
+  }
 
-    bindUI() {
-      $('btn-start').onclick = () => this.start();
-      $('btn-help-menu').onclick = () => this.showHelp('menu');
-      $('btn-help-pause').onclick = () => this.showHelp('pause');
-      $('btn-close-help').onclick = () => this.closeHelp();
-      $('btn-pause').onclick = () => this.pause();
-      $('btn-resume').onclick = () => this.resume();
-      $('btn-restart-pause').onclick = () => this.start();
-      $('btn-menu-pause').onclick = () => this.backMenu();
-      $('btn-again').onclick = () => this.start();
-      $('btn-menu-result').onclick = () => this.backMenu();
-      $('btn-all').onclick = () => {
-        this.audio.unlock(); this.audio.beep('click');
-        const ids = R.allOwnIds(this.state, 0);
-        this.selectUnits(ids, true);
-        this.toast(`已选中 ${ids.length} 只蚂蚁`);
-      };
-      $('btn-box').onclick = () => {
-        this.input.boxMode = !this.input.boxMode;
-        $('btn-box').classList.toggle('active', this.input.boxMode);
-        this.toast(this.input.boxMode ? '框选模式：拖动屏幕选择蚂蚁' : '已切换为拖地图模式');
-      };
-      $('close-tutorial').onclick = () => {
-        $('tutorial').classList.add('hidden');
-        try { localStorage.setItem('ant-war-tutorial', '1'); } catch (e) {}
-      };
-      $('zoom-in').onclick = () => this.renderer.zoomAt(1.15);
-      $('zoom-out').onclick = () => this.renderer.zoomAt(1 / 1.15);
-      $('focus-home').onclick = () => { this.renderer.focusPlayer(0); this.selectNest(0); };
-      const updateMute = () => { $('btn-mute').textContent = this.audio.muted ? '×' : '♪'; $('btn-mute').classList.toggle('active', this.audio.muted); $('btn-mute').setAttribute('aria-pressed', String(this.audio.muted)); };
-      $('btn-mute').onclick = () => { this.audio.unlock(); this.audio.toggle(); updateMute(); };
-      updateMute();
-      this.topHTML();
-    }
+  function startGame() { audio.unlock(); resetGame(false); }
+  function backToMenu() { running = false; resetGame(true); }
+  function pauseGame() { if (!running || paused || state.ended) return; paused = true; input.cancel(); $('pause-modal').classList.remove('hidden'); }
+  function resumeGame() { if (state.ended) return; paused = false; $('pause-modal').classList.add('hidden'); input.enabled = true; last = performance.now(); }
+  function showHelp(fromPause) { $('help-modal').classList.remove('hidden'); $('help-modal').dataset.pause = fromPause ? '1' : '0'; }
+  function closeHelp() { $('help-modal').classList.add('hidden'); }
 
-    unitSVG(type, color) {
-      const def = C.units[type];
-      const feature = type === 'medic' ? '<path d="M15 5h4v5h5v4h-5v5h-4v-5h-5v-4h5z" fill="#effff8"/>' :
-        type === 'bomber' ? '<circle cx="25" cy="7" r="4" fill="#ffdf58"/><path d="M22 10q5-8 8-4" stroke="#42251d" stroke-width="2" fill="none"/>' :
-        type === 'major' ? '<path d="M7 10L2 5M25 10l5-5" stroke="#fff1c4" stroke-width="3" stroke-linecap="round"/>' :
-        type === 'archer' ? '<path d="M28 8q9 9 0 18" stroke="#d9f5a2" stroke-width="2" fill="none"/>' :
-        type === 'acid' ? '<circle cx="16" cy="27" r="5" fill="#d9ff72"/>' : '';
-      return `<svg viewBox="0 0 32 34" aria-hidden="true"><g stroke="#2b1c25" stroke-width="1.7" stroke-linecap="round"><path d="M10 17l-6 5M10 21l-6 3M22 17l6 5M22 21l6 3M11 12L5 8M21 12l6-4" fill="none"/></g><ellipse cx="16" cy="25" rx="8" ry="8" fill="${color}" stroke="#2b1c25" stroke-width="2"/><circle cx="16" cy="16" r="6" fill="#704637" stroke="#2b1c25" stroke-width="2"/><circle cx="16" cy="9" r="${type === 'major' ? 9 : 7}" fill="${def.color}" stroke="#2b1c25" stroke-width="2"/><circle cx="13" cy="8" r="1.8" fill="#fff"/><circle cx="19" cy="8" r="1.8" fill="#fff"/>${feature}</svg>`;
-    }
-
-    buildTrainButtons() {
-      const grid = $('train-grid');
-      grid.innerHTML = '';
-      for (const type of R.UNIT_TYPES) {
-        const d = C.units[type];
-        const b = document.createElement('button');
-        b.className = 'unit-btn'; b.dataset.type = type;
-        b.innerHTML = `<span class="unit-pop">${d.pop}人口</span><span class="unit-portrait">${this.unitSVG(type, '#54d7c3')}</span><span class="unit-name">${d.name}</span><span class="unit-cost">◈ ${d.cost}</span>`;
-        b.title = d.desc;
-        b.onclick = () => {
-          this.audio.unlock();
-          const result = R.train(this.state, 0, type);
-          if (!result.ok) this.toast(result.reason);
-          else { this.audio.beep('click'); this.uiDirty = true; }
-        };
-        grid.appendChild(b);
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const dt = Math.min(.1, (now - (last || now)) / 1000); last = now;
+    if (running && !paused && state && !state.ended) {
+      acc += dt;
+      while (acc >= 1 / 30) {
+        const events = R.tick(state, 1 / 30);
+        AI.step(state, 1 / 30);
+        audio.events(events);
+        handleEvents(events);
+        simTime = state.time;
+        renderer.addEvents(events);
+        acc -= 1 / 30;
+        if (state.ended) { showResult(events); break; }
       }
+    } else if (running && state && state.ended && !resultShown) {
+      // 调试跳时或外部推进可能已取走 match-end 事件；以状态为准兜底显示。
+      showResult([]);
     }
+    if (renderer) { renderer.frame(dt); renderer.draw(); if (minimapOpen && now - lastHud > 120) drawMinimap(); }
+    if (running && now - lastHud > 100) { updateHud(false); lastHud = now; }
+  }
 
-    topHTML() {
-      for (const team of [0, 1]) {
-        const el = $('team-' + (team === 0 ? 'blue' : 'red'));
-        el.innerHTML = '';
-        this.state.players.filter(p => p.team === team).forEach(p => {
-          const n = this.state.nests[p.id];
-          const chip = document.createElement('div'); chip.className = 'player-chip'; chip.dataset.player = p.id;
-          chip.style.setProperty('--pc', p.color);
-          chip.innerHTML = `<div class="pc-top"><i class="pc-dot"></i><span class="pc-name">${p.id === 0 ? '你' : p.name}</span>${p.ai ? '<span class="pc-ai">AI</span>' : ''}</div><div class="pc-hp"><i style="width:${Math.max(0, n.hp / n.maxHp * 100)}%"></i></div>`;
-          chip.onclick = (event) => { event.stopPropagation(); if (n.alive) { this.renderer.focus(n.x, n.y); this.selectNest(n.playerId); } };
-          el.appendChild(chip);
-        });
-      }
-    }
-
-    start() {
-      this.audio.unlock();
-      const seed = 20261205 + Math.floor(Math.random() * 100000);
-      this.state = R.createState({ seed });
-      this.renderer.setState(this.state);
-      this.selected.clear(); this.syncSelection(); this.selectedNode = null; this.paused = false; this.mode = 'playing';
-      this.resultShown = false; this.accumulator = 0; this.lastTime = performance.now();
-      this.input.enabled = true; this.input.reset();
-      $('help-modal').classList.add('hidden'); $('tutorial').classList.add('hidden');
-      $('menu').classList.add('hidden'); $('result-modal').classList.add('hidden'); $('pause-modal').classList.add('hidden');
-      this.setHUD(true);
-      this.renderer.camera.zoom = C.input.defaultZoom;
-      this.renderer.focusPlayer(0);
-      this.selectNest(0);
-      this.topHTML();
-      try { if (!localStorage.getItem('ant-war-tutorial')) $('tutorial').classList.remove('hidden'); } catch (e) { $('tutorial').classList.remove('hidden'); }
-      this.toast('先抢占附近蜜露点，再爆兵进攻');
-      this.uiDirty = true;
-    }
-
-    backMenu() {
-      this.mode = 'menu'; this.paused = false;
-      $('pause-modal').classList.add('hidden'); $('result-modal').classList.add('hidden'); $('help-modal').classList.add('hidden');
-      $('menu').classList.remove('hidden'); this.setHUD(false);
-      this.state = R.createState({ seed: 20261205 }); this.renderer.setState(this.state);
-      this.selected.clear(); this.syncSelection(); this.selectedNode = null;
-    }
-
-    setHUD(show) {
-      ['top-hud', 'economy', 'right-tools', 'army-tools', 'bottom-panel'].forEach(id => $(id).classList.toggle('hidden', !show));
-      if (!show) { $('tutorial').classList.add('hidden'); $('frenzy-banner').classList.add('hidden'); }
-    }
-
-    pause() {
-      if (this.mode !== 'playing' || this.state.status !== 'playing') return;
-      this.paused = true; this.input.enabled = false; this.input.reset();
-      $('pause-modal').classList.remove('hidden');
-    }
-    resume() {
-      if (this.mode !== 'playing') return;
-      this.paused = false; this.input.enabled = true; this.lastTime = performance.now();
-      $('pause-modal').classList.add('hidden'); $('help-modal').classList.add('hidden');
-    }
-    showHelp(from) {
-      this.helpFrom = from;
-      if (from === 'pause') { this.paused = true; this.input.enabled = false; $('pause-modal').classList.add('hidden'); }
-      $('help-modal').classList.remove('hidden');
-    }
-    closeHelp() {
-      $('help-modal').classList.add('hidden');
-      if (this.helpFrom === 'pause') $('pause-modal').classList.remove('hidden');
-    }
-
-    key(e) {
-      if (this.mode !== 'playing') return;
-      if (e.code === 'Space') { e.preventDefault(); this.paused ? this.resume() : this.pause(); }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); this.selectUnits(R.allOwnIds(this.state, 0), true); }
-      if (e.key === 'Escape') { this.input.boxMode = false; $('btn-box').classList.remove('active'); this.selected.clear(); this.syncSelection(); this.selectedNode = null; this.uiDirty = true; }
-      const pan = 28;
-      if (e.key === 'ArrowLeft' || e.key === 'a') this.renderer.pan(pan, 0);
-      if (e.key === 'ArrowRight' || e.key === 'd') this.renderer.pan(-pan, 0);
-      if (e.key === 'ArrowUp' || e.key === 'w') this.renderer.pan(0, pan);
-      if (e.key === 'ArrowDown' || e.key === 's') this.renderer.pan(0, -pan);
-    }
-
-    toast(text, duration) {
-      const el = $('toast'); el.textContent = text; el.classList.remove('hidden');
-      this.toastTimer = duration || 1.8;
-    }
-
-    syncSelection() { this.renderer.selected = new Set(this.selected); }
-    selectUnits(ids, feedback) {
-      this.selected = new Set(ids); this.selectedNode = null; this.selectedNest = null; this.syncSelection(); this.uiDirty = true;
-      if (feedback) this.audio.beep('click');
-    }
-    selectNest(id) {
-      this.selected.clear(); this.syncSelection(); this.selectedNode = null; this.selectedNest = id == null ? 0 : id; this.uiDirty = true;
-    }
-    selectNode(id) {
-      this.selected.clear(); this.syncSelection(); this.selectedNest = null; this.selectedNode = id; this.uiDirty = true;
-    }
-    boxSelect(rect, info) {
-      if (info.tiny && !info.longPress) return;
-      const ids = [];
-      for (const u of this.state.units) {
-        if (!u.alive || u.playerId !== 0) continue;
-        if (u.x >= rect.left && u.x <= rect.right && u.y >= rect.top && u.y <= rect.bottom) ids.push(u.id);
-      }
-      this.selectUnits(ids, ids.length > 0);
-      if (!ids.length) this.toast('框内没有己方蚂蚁');
-      this.input.boxMode = false; $('btn-box').classList.remove('active');
-    }
-
-    findTarget(w) {
-      let best = null, bd = 42 * 42;
-      for (const u of this.state.units) {
-        if (!u.alive || u.playerId === 0) continue;
-        const d = (u.x - w.x) ** 2 + (u.y - w.y) ** 2; if (d < bd) { bd = d; best = u; }
-      }
-      for (const n of this.state.nests) {
-        if (!n.alive) continue;
-        const d = (n.x - w.x) ** 2 + (n.y - w.y) ** 2; if (d < (n.radius + 20) ** 2 && d < bd + 5000) best = n;
-      }
-      for (const node of this.state.map.resources) {
-        const b = node.building;
-        if (b && b.alive) {
-          const d = (b.x - w.x) ** 2 + (b.y - w.y) ** 2; if (d < 45 ** 2) best = b;
-        }
-      }
-      return best;
-    }
-
-    worldTap(w) {
-      if (this.mode !== 'playing' || this.paused || this.state.status !== 'playing') return;
-      const own = this.state.units.find(u => u.alive && u.playerId === 0 && Math.hypot(u.x - w.x, u.y - w.y) < 26);
-      if (own) { this.selectUnits([own.id], true); return; }
-      const target = this.findTarget(w);
-      if (this.selected.size) {
-        const ids = Array.from(this.selected).filter(id => R.getTarget(this.state, id));
-        if (!ids.length) { this.selected.clear(); this.syncSelection(); this.toast('选中的蚂蚁已阵亡'); return; }
-        const enemyTarget = target && target.playerId != null && this.state.players[target.playerId].team !== 0 ? target : null;
-        const result = R.issueCommand(this.state, 0, ids, { type: enemyTarget ? 'attack' : 'move', x: w.x, y: w.y, targetId: enemyTarget ? enemyTarget.id : null });
-        if (result.ok) {
-          this.audio.unlock(); this.audio.beep('command');
-          this.renderer.markers.push({ x: result.x, y: result.y, life: .85, max: .85, type: enemyTarget ? 'attack' : 'move' });
-          this.toast(`${result.accepted} 只蚂蚁${enemyTarget ? '发起攻击' : '移动'}`);
-        } else this.toast(result.reason);
-        return;
-      }
-      let node = null, nd = 65 * 65;
-      for (const n of this.state.map.resources) {
-        const d = (n.x - w.x) ** 2 + (n.y - w.y) ** 2; if (d < nd) { nd = d; node = n; }
-      }
-      if (node) { this.selectNode(node.id); this.audio.beep('click'); return; }
-      const nest = this.state.nests.find(n => Math.hypot(n.x - w.x, n.y - w.y) < n.radius + 24);
-      if (nest) { this.selectNest(nest.playerId); this.renderer.focus(nest.x, nest.y); return; }
-    }
-
-    updateUI(dt) {
-      const p = this.state.players[0];
-      $('honey').textContent = Math.floor(p.honey);
-      $('income').textContent = `+${(C.match.baseIncomePerSecond + this.state.map.resources.filter(n => n.owner === 0).reduce((s, n) => s + C.match.resourceIncomePerSecond + (n.building && n.building.type === 'ranch' && n.building.complete ? C.match.ranchIncomePerSecond : 0), 0)).toFixed(1)}/秒`;
-      $('pop').textContent = `${p.pop}/${p.popCap}`;
-      $('pop').style.color = p.pop >= p.popCap ? '#ff8b82' : '#fff3c4';
-      const t = Math.floor(this.state.time);
-      $('match-clock').textContent = `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
-      document.querySelectorAll('.player-chip').forEach(chip => {
-        const id = Number(chip.dataset.player), n = this.state.nests[id];
-        chip.classList.toggle('dead', !n.alive);
-        const bar = chip.querySelector('.pc-hp i'); if (bar) bar.style.width = Math.max(0, n.hp / n.maxHp * 100) + '%';
-      });
-      document.querySelectorAll('.unit-btn').forEach(b => {
-        const d = C.units[b.dataset.type];
-        const noPop = p.pop + d.pop > p.popCap, noMoney = p.honey < d.cost;
-        b.disabled = noPop || noMoney || p.trainQueue.length >= 5 || !p.alive;
-        b.classList.toggle('unavailable', b.disabled);
-        b.title = noPop ? '人口不足，升级蚁巢' : noMoney ? '蜜露不足' : d.desc;
-      });
-      const q = p.trainQueue;
-      $('queue-line').textContent = q.length ? q.map(x => `${C.units[x.type].name} ${Math.ceil(x.remaining)}s`).join(' · ') : (p.upgradeRemaining > 0 ? `蚁巢升级中 ${Math.ceil(p.upgradeRemaining)}s` : '生产队列空 · 点击兵种训练');
-
-      const summaryTitle = $('selection-title'), detail = $('selection-detail'), count = $('selection-count');
-      const context = $('context-actions');
-      context.innerHTML = '';
-      let showTrain = false;
-      if (this.selected.size) {
-        showTrain = p.alive;
-        const alive = this.state.units.filter(u => u.alive && this.selected.has(u.id));
-        const counts = {}; alive.forEach(u => counts[u.type] = (counts[u.type] || 0) + 1);
-        summaryTitle.textContent = `选中 ${alive.length} 只蚂蚁`;
-        detail.textContent = Object.keys(counts).map(t => `${C.units[t].name}×${counts[t]}`).join(' · ') || '已阵亡';
-        count.textContent = alive.length;
-        context.classList.remove('hidden');
-        this.contextButton(context, '集合回巢', '撤回己方蚁后巢', () => {
-          const n = this.state.nests[0];
-          R.issueCommand(this.state, 0, alive.map(u => u.id), { type: 'retreat', x: n.x, y: n.y });
-          this.toast('正在撤回蚁后巢');
-        });
-        this.contextButton(context, '进攻最近目标', '向当前位置附近推进', () => {
-          if (!alive.length) return;
-          let target = null, bd = Infinity;
-          for (const u of this.state.units) {
-            if (!u.alive || u.playerId === 0) continue;
-            const d = (u.x - alive[0].x) ** 2 + (u.y - alive[0].y) ** 2; if (d < bd) { bd = d; target = u; }
-          }
-          if (!target) { this.toast('附近没有敌军，可点击小地图寻找'); return; }
-          R.issueCommand(this.state, 0, alive.map(u => u.id), { type: 'attack', x: target.x, y: target.y, targetId: target.id });
-        });
-        this.contextButton(context, '取消选择', '查看蚁巢生产', () => this.selectNest(0));
-      } else if (this.selectedNode != null) {
-        showTrain = p.alive;
-        const n = this.state.map.resources[this.selectedNode];
-        const owner = n.owner >= 0 ? this.state.players[n.owner].name : '中立';
-        summaryTitle.textContent = `${n.kind === 'rich' ? '富蜜资源点' : '蜜露丛'} · ${owner}`;
-        detail.textContent = n.capture ? `占领中 ${Math.floor(n.capture.progress / C.match.captureSeconds * 100)}%` : `产出 +${(C.match.resourceIncomePerSecond).toFixed(1)}/秒 · 每个点可建一个建筑`;
-        count.textContent = n.owner === 0 ? '我方' : n.owner < 0 ? '中立' : '敌方';
-        context.classList.remove('hidden');
-        if (n.owner === 0) {
-          if (!n.building) {
-            this.contextButton(context, `${C.build.ranch.name} · ${C.match.ranchCost}`, C.build.ranch.desc, () => this.build(n.id, 'ranch'));
-            this.contextButton(context, `酸液塔 · ${C.match.towerCost}`, '自动防守', () => this.build(n.id, 'tower'));
-          } else if (n.building.type === 'tower' && n.building.complete && !n.building.tier) {
-            this.contextButton(context, `哨塔升级 · ${C.match.towerUpgradeCost}`, '提升生命与伤害', () => this.upgradeTower(n.id));
-          }
-          this.contextButton(context, '定位此处', '镜头移到资源点', () => this.renderer.focus(n.x, n.y));
-        } else {
-          this.contextButton(context, '派兵占领', '先清空守军再停留', () => this.attackNode(n));
-          this.contextButton(context, '定位此处', '查看战场', () => this.renderer.focus(n.x, n.y));
-        }
-        this.contextButton(context, '返回蚁巢', '生产蚂蚁', () => this.selectNest(0));
-      } else {
-        const n = this.state.nests[this.selectedNest || 0];
-        const np = this.state.players[n.playerId];
-        summaryTitle.textContent = `${np.name}的蚁后巢${n.playerId === 0 ? '' : '（观战）'}`;
-        detail.textContent = n.alive ? `巢血 ${Math.ceil(n.hp)} / ${n.maxHp} · 人口 ${np.pop}/${np.popCap}` : '这座蚁后巢已失守';
-        count.textContent = np.team === 0 ? '蓝方' : '红方';
-        showTrain = n.playerId === 0 && n.alive;
-        context.classList.remove('hidden');
-        if (n.playerId === 0) {
-          this.contextButton(context, np.nestUpgrade ? '蚁巢已扩建' : `扩建蚁巢 · ${C.match.nestUpgradeCost}`, np.nestUpgrade ? `人口 ${np.popCap} · 行军 +15%` : `人口 ${C.match.upgradedPopCap} · 行军 +15%`, () => {
-            const r = R.upgradeNest(this.state, 0); if (!r.ok) this.toast(r.reason); else this.audio.beep('build');
-          }, np.nestUpgrade || np.upgradeRemaining > 0);
-          this.contextButton(context, '全选蚁群', `${R.allOwnIds(this.state, 0).length} 只可指挥`, () => { const ids = R.allOwnIds(this.state, 0); this.selectUnits(ids, true); });
-          this.contextButton(context, '回到巢区', '镜头定位', () => this.renderer.focus(n.x, n.y));
-        } else {
-          this.contextButton(context, '定位巢穴', '查看前线', () => this.renderer.focus(n.x, n.y));
-        }
-      }
-      $('train-grid').classList.toggle('hidden', !showTrain);
-      $('queue-line').classList.toggle('hidden', !showTrain);
-    }
-
-    contextButton(parent, title, sub, fn, disabled) {
-      const b = document.createElement('button'); b.innerHTML = `${title}<small>${sub}</small>`; b.disabled = !!disabled; b.onclick = fn; parent.appendChild(b);
-    }
-
-    build(nodeId, type) {
-      const r = R.buildAt(this.state, 0, nodeId, type);
-      if (!r.ok) this.toast(r.reason); else { this.toast(type === 'tower' ? '酸液哨塔开始建造' : '蚜虫牧场开始建造'); this.audio.beep('build'); }
-      this.uiDirty = true;
-    }
-    upgradeTower(nodeId) {
-      const r = R.upgradeTower(this.state, 0, nodeId); if (!r.ok) this.toast(r.reason); else this.toast('哨塔已升级');
-    }
-    attackNode(n) {
-      const ids = this.selected.size ? Array.from(this.selected) : R.allOwnIds(this.state, 0).slice(0, 24);
-      if (!ids.length) { this.toast('还没有蚂蚁，先在蚁后巢生产'); return; }
-      const r = R.issueCommand(this.state, 0, ids, { type: 'attack', x: n.x, y: n.y });
-      if (r.ok) this.toast('部队已出发，清除守军后自动占领');
-    }
-
-    handleEvents(events) {
-      this.audio.events(events);
-      this.renderer.addEvents(events);
-      for (const e of events) {
-        if (e.type === 'resource-captured' && e.playerId === 0) this.toast('占领蜜露点 · 获得首次奖励');
-        if (e.type === 'nest-destroyed') {
-          const p = this.state.players[e.playerId];
-          this.toast(`${p.name}的蚁后巢被摧毁`, 2.6);
-          if (e.playerId === 0) this.pause();
-        }
-        if (e.type === 'ai-signal' && e.playerId !== 0 && e.playerId < 3) {
-          const el = document.createElement('div'); el.className = 'signal'; el.textContent = `${this.state.players[e.playerId].name}：${e.text}`;
-          $('signals').appendChild(el); setTimeout(() => el.remove(), 4500);
-        }
-        if (e.type === 'frenzy') {
-          $('frenzy-banner').classList.remove('hidden');
-          setTimeout(() => $('frenzy-banner').classList.add('hidden'), 3500);
-        }
-        if (e.type === 'match-end') this.showResult();
-      }
-    }
-
-    showResult() {
-      if (this.resultShown) return;
-      this.resultShown = true;
-      const win = this.state.winnerTeam === 0;
-      $('result-kicker').textContent = win ? '蓝方获胜 · 三巢破敌' : '红方获胜 · 蓝方三巢失守';
-      $('result-title').textContent = win ? '蚁群万岁！' : '防线告破';
-      $('result-sub').textContent = `战斗 ${Math.floor(this.state.time / 60)} 分 ${Math.floor(this.state.time % 60)} 秒 · ${this.state.endReason === 'team-nests-destroyed' ? '敌方三座蚁后巢全部被毁' : '战斗结束'}`;
-      const list = $('result-players'); list.innerHTML = '';
-      this.state.players.forEach(p => {
-        const n = this.state.nests[p.id];
-        const d = document.createElement('div'); d.className = 'result-player' + (n.alive ? '' : ' dead');
-        d.innerHTML = `${p.team === 0 ? '蓝' : '红'} · ${p.name}<small>${n.alive ? `巢血 ${Math.ceil(n.hp)}` : '蚁后巢失守'} · 摧毁 ${this.state.stats.nestsDestroyed[p.id] || 0}</small>`;
-        list.appendChild(d);
-      });
-      const kills = this.state.stats.kills[0] || 0, caps = this.state.stats.resourcesCaptured[0] || 0;
-      const nests = this.state.stats.nestsDestroyed[0] || 0;
-      const buildings = (this.state.stats.buildingsDestroyed && this.state.stats.buildingsDestroyed[0]) || 0;
-      $('result-stats').innerHTML = `<div><b>${kills}</b><span>你的击杀</span></div><div><b>${caps}</b><span>占领资源点</span></div><div><b>${nests}</b><span>摧毁蚁后巢</span></div><div><b>${buildings}</b><span>摧毁建筑</span></div><div><b>${this.state.units.filter(u => u.alive && u.playerId === 0).length}</b><span>幸存蚂蚁</span></div>`;
-      setTimeout(() => { if (this.mode === 'playing') $('result-modal').classList.remove('hidden'); }, 800);
-    }
-
-    loop(now) {
-      const dt = Math.min(.1, (now - this.lastTime) / 1000 || 0); this.lastTime = now;
-      if (this.mode === 'playing' && !this.paused) {
-        this.accumulator += dt;
-        const step = 1 / 30; let n = 0;
-        while (this.accumulator >= step && n++ < 6) {
-          AI.step(this.state, step);
-          const events = R.tick(this.state, step);
-          this.handleEvents(events);
-          this.accumulator -= step;
-        }
-      }
-      this.renderer.frame(dt);
-      this.renderer.lowDetail = this.renderer.samples.length > 8 && this.renderer.fps < 38;
-      this.renderer.draw();
-      this.uiTimer += dt;
-      if (this.mode === 'playing' && this.uiTimer > .12) { this.updateUI(dt); this.uiTimer = 0; }
-      this.toastTimer -= dt;
-      if (this.toastTimer <= 0) $('toast').classList.add('hidden');
-      if (now - (this.lastMapDraw || 0) > 140) { this.renderer.drawMinimap($('minimap')); this.lastMapDraw = now; }
-      requestAnimationFrame(this.loop);
-    }
-
-    debugApi() {
-      const app = this;
-      return {
-        ready: true,
-        get state() { return app.state; },
-        get renderer() { return app.renderer; },
-        get input() { return app.input; },
-        get paused() { return app.paused; },
-        get mode() { return app.mode; },
-        get selected() { return Array.from(app.selected); },
-        get selectedNest() { return app.selectedNest; },
-        get audio() { return app.audio; },
-        R, AI, C,
-        finish: (winnerTeam, reason) => { app.finish(winnerTeam, reason); app.showResult(); },
-        snapshot: () => R.snapshot(this.state),
-        start: () => this.start(),
-        pause: () => this.pause(),
-        resume: () => this.resume(),
-        selectAll: () => { this.selectUnits(R.allOwnIds(this.state, 0), true); return this.selected.size; },
-        select: ids => this.selectUnits(ids, false),
-        selectNest: id => this.selectNest(id),
-        selectNode: id => this.selectNode(id),
-        updateUI: () => this.updateUI(0),
-        command: (x, y, targetId) => {
-          const ids = this.selected.size ? Array.from(this.selected) : R.allOwnIds(this.state, 0);
-          return R.issueCommand(this.state, 0, ids, { type: 'attack', x, y, targetId });
-        },
-        step: seconds => {
-          const count = Math.round(seconds * 30);
-          for (let i = 0; i < count; i++) { AI.step(this.state, 1 / 30); this.handleEvents(R.tick(this.state, 1 / 30)); }
-          this.updateUI(0);
-          return R.snapshot(this.state);
-        },
-        spawn: (playerId, type, x, y, count) => {
-          const out = [];
-          for (let i = 0; i < (count || 1); i++) {
-            const u = R.spawnUnit(this.state, playerId, type || 'soldier', false);
-            if (u && x != null) { u.x = x + (i % 6) * 24; u.y = y + Math.floor(i / 6) * 24; }
-            if (u) out.push(u.id);
-          }
-          return out;
-        },
-        focus: (x, y) => this.renderer.focus(x, y, true),
-        screenToWorld: (x, y) => this.renderer.screenToWorld(x, y),
-        worldToScreen: (x, y) => this.renderer.worldToScreen(x, y),
-        finish: () => { R.destroyNestForTest(this.state, 3, 0); R.destroyNestForTest(this.state, 4, 0); R.destroyNestForTest(this.state, 5, 0); this.showResult(); this.updateUI(0); return this.state.status; },
-        version: 'ant-war-demo-v1'
-      };
+  function handleEvents(events) {
+    for (const e of events) {
+      if (e.type === 'resource-captured' && e.playerId === playerId) toast('蜜露点已占领 · 持续产蜜露');
+      if (e.type === 'build-complete' && e.playerId === playerId) toast('小蚁巢建成 · 可以出兵了');
+      if (e.type === 'nest-upgraded' && e.playerId === playerId) toast(`${e.tier}级蚁巢完成 · 生命回满，新兵种解锁`);
+      if (e.type === 'gate-opened' && e.playerId === playerId) toast('出口已打开');
+      if (e.type === 'nest-destroyed') toast(`${C.players[e.playerId].name}主巢被摧毁`);
+      if (e.type === 'match-end') setTimeout(() => showResult([]), 300);
     }
   }
 
-  global.addEventListener('DOMContentLoaded', () => new GameApp());
-})(typeof globalThis !== 'undefined' ? globalThis : this);
+  function toast(text) { const el = $('toast'); el.textContent = text; el.classList.remove('hidden'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.add('hidden'), 2200); }
+
+  function syncSelection() { if (renderer) renderer.selected = selected; }
+  function dismissTutorial() { if (!tutorialSeen) { tutorialSeen = true; $('tutorial').classList.add('hidden'); } }
+  function selectAll() {
+    if (!state || state.ended) return;
+    dismissTutorial();
+    selected = new Set(R.allOwnIds(state, playerId)); context = null; syncSelection(); updateHud(true); audio.beep('click');
+    toast(`已选择 ${selected.size} 只蚂蚁 · 点地面移动，点敌人进攻`);
+  }
+  function selectNest(n) { if (!n) return; selected.clear(); context = { type: 'nest', id: n.id }; syncSelection(); updateHud(true); }
+  function sourceFromContext() { return context && context.type === 'nest' ? R.sourceOf(state, context.id) : null; }
+
+  function boxSelect(rect, meta) {
+    if (!state) return;
+    const ids = [];
+    for (const u of state.units) if (u.alive && u.playerId === playerId && u.x >= rect.x1 && u.x <= rect.x2 && u.y >= rect.y1 && u.y <= rect.y2) ids.push(u.id);
+    if (!ids.length && meta && meta.tiny && meta.longPress) { toast('框选到己方蚂蚁后，即可统一下令'); return; }
+    selected = new Set(ids.slice(0, C.match.maxSelection)); context = null; syncSelection(); updateHud(true);
+    if (ids.length) audio.beep('click');
+  }
+
+  function pickWorld(w, forCommand) {
+    if (!state) return null;
+    const near = (x, y, r) => Math.hypot(w.x - x, w.y - y) <= r;
+    const unitAt = u => u.alive && near(u.x, u.y, (u.radius || 12) + 10);
+    // 下令时，目标点/敌方单位优先于挡在上面的己方蚂蚁，否则蜜露点很难点中。
+    if (forCommand) {
+      for (let i = state.units.length - 1; i >= 0; i--) {
+        const u = state.units[i];
+        if (u.playerId !== playerId && unitAt(u)) return u;
+      }
+      for (const r of state.map.resources) if (near(r.x, r.y, 56)) return r;
+      for (const g of state.map.gates) if (near(g.x, g.y, 68)) return g;
+      for (const p of state.map.buildPads) {
+        const b = state.buildings.find(x => x.id === p.buildingId && x.alive);
+        if (!b && near(p.x, p.y, 48)) return p;
+      }
+    }
+    for (let i = state.units.length - 1; i >= 0; i--) {
+      const u = state.units[i];
+      if (unitAt(u)) return u;
+    }
+    for (const b of state.buildings) if (b.alive && near(b.x, b.y, b.radius + 14)) return b;
+    for (const n of state.nests) if (n.alive && near(n.x, n.y, n.radius + 12)) return n;
+    for (const g of state.map.gates) if (near(g.x, g.y, 68)) return g;
+    for (const p of state.map.buildPads) {
+      const b = state.buildings.find(x => x.id === p.buildingId && x.alive);
+      if (!b && near(p.x, p.y, 48)) return p;
+    }
+    for (const r of state.map.resources) if (near(r.x, r.y, 56)) return r;
+    return null;
+  }
+
+  function worldTap(w, target) {
+    if (!state || state.ended || paused) return;
+    target = pickWorld(w, selected.size > 0);
+    const ownSource = target && target.kind === 'nest' && target.playerId === playerId ? target :
+      target && target.kind === 'building' && target.playerId === playerId ? target : null;
+    if (ownSource) { selectNest(ownSource); focusSource(ownSource, false); return; }
+    if (target && (target.entity === 'resource' || target.entity === 'pad' || target.entity === 'gate')) {
+      if (selected.size) { commandAt(w, target); return; }
+      context = { type: target.entity, id: target.id };
+      selected.clear(); syncSelection(); updateHud(true); return;
+    }
+    if (target && target.kind === 'nest') {
+      if (selected.size) commandAt(w, target); else { context = { type: 'inspect', id: target.id }; selected.clear(); updateHud(true); }
+      return;
+    }
+    if (target && target.kind === 'building' && target.playerId !== playerId) {
+      if (selected.size) commandAt(w, target); else { context = { type: 'inspectBuilding', id: target.id }; selected.clear(); updateHud(true); }
+      return;
+    }
+    if (target && target.kind === 'unit') {
+      if (target.playerId === playerId) {
+        if (selected.size > 1 && selected.has(target.id)) commandAt(w, null);
+        else { selected = new Set([target.id]); context = null; syncSelection(); updateHud(true); }
+        return;
+      }
+      if (selected.size) { commandAt(w, target); return; }
+    }
+    if (selected.size) commandAt(w, target);
+    else { context = null; selected.clear(); syncSelection(); updateHud(true); }
+  }
+
+  function commandAt(w, target) {
+    dismissTutorial();
+    const ids = [...selected];
+    const enemyResource = target && target.entity === 'resource' && target.owner >= 0 &&
+      state.players[target.owner] && state.players[target.owner].team !== state.players[playerId].team;
+    const attack = target && (target.kind === 'unit' || target.kind === 'nest' || target.kind === 'building' || enemyResource);
+    const type = target && target.entity === 'resource' && !enemyResource ? 'capture' : attack ? 'attack' : 'move';
+    const r = R.issueCommand(state, playerId, ids, { x: w.x, y: w.y, targetId: target ? R.targetRef(target) : null, type });
+    if (!r.ok) toast(r.reason || '无法到达'); else audio.beep('command');
+    renderer.addMarker(w.x, w.y, attack ? 'attack' : 'move');
+  }
+
+  function focusSource(s, immediate) {
+    if (!s || !renderer) return;
+    renderer.focus(s.x, s.y, immediate !== false, .4);
+  }
+
+  function upgradeSelected() {
+    const s = sourceFromContext(); if (!s) return;
+    const r = R.upgradeNest(state, playerId, s.id);
+    toast(r.ok ? '开始升级 · 完成后回满血并解锁新兵种' : r.reason); audio.beep(r.ok ? 'build' : 'click'); updateHud(true);
+  }
+
+  function train(type) {
+    dismissTutorial();
+    const s = sourceFromContext(); if (!s) return;
+    const r = R.train(state, playerId, type, s.id);
+    toast(r.ok ? `${C.units[type].name}进入队列` : r.reason); audio.beep(r.ok ? 'train' : 'click'); updateHud(true);
+  }
+
+  function contextAction(action) {
+    if (!context) return;
+    if (action === 'capture' || action === 'visit') {
+      const node = state.map.resources[context.id] || state.map.buildPads[context.id];
+      if (!node) return;
+      if (!selected.size) selectAll();
+      const r = R.issueCommand(state, playerId, [...selected], { x: node.x, y: node.y, targetId: action === 'capture' ? R.targetRef(node) : null, type: action === 'capture' ? 'capture' : 'move' });
+      toast(r.ok ? (action === 'capture' ? '蚁群正在前往占领' : '蚁群正在前往基座') : r.reason);
+      if (r.ok) renderer.addMarker(node.x, node.y, 'move');
+    } else if (action === 'build') {
+      const r = R.buildAt(state, playerId, context.id);
+      toast(r.ok ? '开始建造小蚁巢' : r.reason); audio.beep(r.ok ? 'build' : 'click');
+      if (r.ok) {
+        const b = state.buildings.find(x => x.id === r.id);
+        if (b) selectNest(b);
+      }
+    } else if (action === 'gate') {
+      const g = state.map.gates.find(x => x.id === context.id); if (!g) return;
+      const r = R.unlockGate(state, playerId, g.id); toast(r.ok ? '出口已永久开放' : r.reason);
+    } else if (action === 'focus') {
+      const n = context.type === 'gate' ? state.map.gates.find(g => g.id === context.id) : state.map.resources[context.id] || state.map.buildPads[context.id];
+      if (n) renderer.focus(n.x, n.y, false, .4);
+    }
+    updateHud(true);
+  }
+
+  function updateHud(force) {
+    if (!state) return;
+    const p = state.players[playerId];
+    $('honey').textContent = Math.floor(p.honey);
+    $('pop').textContent = `${p.pop}/${p.popCap}`;
+    const owned = state.map.resources.filter(n => n.owner === playerId).length;
+    $('income').textContent = `+${(C.match.baseIncomePerSecond + owned * C.match.resourceIncomePerSecond).toFixed(1)}/秒`;
+    const t = Math.floor(state.time); $('match-clock').textContent = `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+    if (force || !$('team-blue').children.length) renderTeams();
+    else updateTeams();
+    $('frenzy-banner').classList.toggle('hidden', !state.frenzy);
+    if (!running) return;
+    const panel = $('bottom-panel');
+    if (selected.size) {
+      for (const id of selected) {
+        const u = state.units.find(x => x.id === id);
+        if (!u || !u.alive || u.playerId !== playerId) selected.delete(id);
+      }
+      syncSelection();
+    }
+    if (selected.size) {
+      lastPanelKey = '';
+      panel.classList.remove('hidden'); $('army-tools').classList.remove('hidden'); $('army-tools').classList.add('compact');
+      const counts = {};
+      selected.forEach(id => { const u = state.units.find(x => x.id === id); if (u) counts[u.type] = (counts[u.type] || 0) + 1; });
+      const summary = Object.entries(counts).map(([type, n]) => `${C.units[type].name}×${n}`).join(' · ');
+      $('selection-title').textContent = `已选 ${selected.size} 只蚂蚁`;
+      $('selection-detail').textContent = summary || '点地面移动 · 点敌人进攻';
+      $('selection-count').textContent = `${selected.size}`;
+      $('nest-growth').classList.add('hidden'); $('train-grid').classList.add('hidden'); $('queue-line').classList.add('hidden'); $('context-actions').classList.add('hidden');
+      return;
+    }
+    if (!context) { panel.classList.add('hidden'); $('army-tools').classList.remove('compact'); return; }
+    panel.classList.remove('hidden'); $('army-tools').classList.remove('compact');
+    if (context.type === 'nest') renderNestPanel();
+    else if (context.type === 'resource') renderResourcePanel();
+    else if (context.type === 'pad') renderPadPanel();
+    else if (context.type === 'gate') renderGatePanel();
+    else renderInspectPanel();
+  }
+
+  function renderTeams() {
+    ['blue', 'red'].forEach((team, ti) => {
+      const el = $('team-' + team); el.innerHTML = '';
+      C.players.filter(p => p.team === ti).forEach(p => {
+        const n = state.nests[p.id], b = document.createElement('button');
+        b.className = 'player-chip' + (!n.alive ? ' dead' : ''); b.dataset.player = p.id; b.style.setProperty('--pc', p.color);
+        b.innerHTML = `<div class="pc-top"><img class="pc-avatar" src="${AVATARS[p.id]}" alt=""><span class="pc-name">${p.name}</span></div><div class="pc-hp"><i style="width:${Math.max(0, n.hp / n.maxHp * 100)}%"></i></div>`;
+        el.appendChild(b);
+      });
+    });
+  }
+  function updateTeams() {
+    document.querySelectorAll('.player-chip').forEach(el => {
+      const n = state.nests[Number(el.dataset.player)]; if (!n) return;
+      el.classList.toggle('dead', !n.alive); const bar = el.querySelector('.pc-hp i'); if (bar) bar.style.width = Math.max(0, n.hp / n.maxHp * 100) + '%';
+    });
+  }
+
+  function renderNestPanel() {
+    const n = sourceFromContext();
+    if (!n || !n.alive || n.playerId !== playerId) { context = null; updateHud(true); return; }
+    $('selection-title').textContent = `${n.kind === 'nest' ? '主巢' : '小蚁巢'} · ${n.tier}级`;
+    $('selection-detail').textContent = n.upgradeRemaining > 0 ? `升级中 ${n.upgradeRemaining.toFixed(1)} 秒 · 完成回满血` : `生命 ${Math.ceil(n.hp)}/${n.maxHp} · 升级解锁高阶蚁`;
+    $('selection-count').textContent = `${n.tier}级`;
+    $('nest-growth').classList.remove('hidden'); $('context-actions').classList.add('hidden'); $('train-grid').classList.remove('hidden');
+    $('nest-hp-bar').style.width = Math.max(0, n.hp / n.maxHp * 100) + '%';
+    const next = n.tier < 3 ? R.levelDef(n.tier + 1, n.kind === 'building') : null;
+    const up = $('btn-upgrade');
+    up.textContent = n.tier >= 3 ? '已满级' : n.upgradeRemaining > 0 ? `${Math.ceil(n.upgradeRemaining)}秒` : `升级 ${next.upgradeCost}`;
+    up.disabled = n.tier >= 3 || n.upgradeRemaining > 0 || state.players[playerId].honey < (next ? next.upgradeCost : 0);
+    const roster = R.rosterFor(playerId);
+    const panelKey = `${n.id}:${n.tier}:${n.kind}`;
+    if (panelKey !== lastPanelKey) {
+      lastPanelKey = panelKey;
+      $('train-grid').innerHTML = roster.map(entry => {
+        const def = C.units[entry.type];
+        return `<button class="unit-btn ${entry.tier > n.tier ? 'locked' : ''}" data-train="${entry.type}" ${entry.tier > n.tier ? 'disabled' : ''}>
+          <span class="unit-tier">${entry.tier}阶</span><span class="unit-portrait"><img src="${AVATARS[playerId]}" alt=""></span>
+          <span class="unit-name">${entry.name}</span><span class="unit-cost">${def.cost} 蜜露</span>
+          <span class="lock-note hidden">${entry.tier}级巢</span></button>`;
+      }).join('');
+      $('train-grid').querySelectorAll('[data-train]').forEach(btn => bind(btn, () => train(btn.dataset.train)));
+    }
+    const honey = state.players[playerId].honey;
+    $('train-grid').querySelectorAll('[data-train]').forEach(btn => {
+      const entry = roster.find(x => x.type === btn.dataset.train);
+      const locked = entry.tier > n.tier;
+      btn.disabled = locked || honey < C.units[entry.type].cost || n.upgradeRemaining > 0;
+      btn.classList.toggle('locked', locked);
+      const note = btn.querySelector('.lock-note');
+      note.classList.toggle('hidden', !locked);
+      note.textContent = locked ? `${entry.tier}级巢` : '';
+    });
+    const q = n.queue[0];
+    $('queue-line').classList.remove('hidden');
+    $('queue-line').textContent = q ? `生产中 ${C.units[q.type].name} ${Math.ceil(q.remaining)}秒 · 本巢队列 ${n.queue.length}/5` : '点卡片生产 · 蚂蚁会从当前蚁巢走出';
+  }
+
+  function contextButton(label, detail, action, disabled) { return `<button data-action="${action}" ${disabled ? 'disabled' : ''}>${label}<small>${detail}</small></button>`; }
+  function setContext(title, detail, count, buttons) {
+    $('selection-title').textContent = title; $('selection-detail').textContent = detail; $('selection-count').textContent = count;
+    $('nest-growth').classList.add('hidden'); $('train-grid').classList.add('hidden'); $('queue-line').classList.add('hidden');
+    const row = $('context-actions'); row.classList.remove('hidden'); row.innerHTML = buttons;
+    row.querySelectorAll('[data-action]').forEach(btn => bind(btn, () => contextAction(btn.dataset.action)));
+  }
+  function renderResourcePanel() {
+    const n = state.map.resources[context.id]; if (!n) return;
+    const owner = n.owner < 0 ? '中立蜜露' : C.players[n.owner].name;
+    const cap = n.capture ? ` · 占领 ${Math.floor(n.capture.progress * 100)}%` : '';
+    setContext('蜜露点', `${owner}${cap} · 每秒产蜜露`, `+${C.match.resourceIncomePerSecond}/秒`,
+      contextButton(selected.size ? '派兵到这里' : '全军前往', '占领后持续产蜜露；不能建塔', 'capture', false) + contextButton('定位', '移动镜头到蜜露点', 'focus', false));
+  }
+  function renderPadPanel() {
+    const pad = state.map.buildPads[context.id]; if (!pad) return;
+    const b = state.buildings.find(x => x.id === pad.buildingId && x.alive);
+    if (b) { selectNest(b); return; }
+    const allowed = pad.home < 0 || pad.home === playerId;
+    setContext('建塔基座', '建小蚁巢后可出兵、升级和解锁高阶蚁', C.match.smallNestCost + '蜜露',
+      contextButton('建小蚁巢', `${C.match.smallNestCost}蜜露 · 建成约${C.match.smallNestBuildTime}秒`, 'build', !allowed) + contextButton('派兵前往', pad.home < 0 ? '非我方基座需先派蚁群靠近' : '派遣蚁群保护', 'visit', false));
+  }
+  function renderGatePanel() {
+    const g = state.map.gates.find(x => x.id === context.id); if (!g) return;
+    setContext(g.name, g.open ? '已永久开放 · 所有蚁群可通行' : '花蜜露打开石门，打开后永久通行', g.open ? '已开' : g.cost + '蜜露',
+      g.open ? contextButton('定位', '查看已开放的通道', 'focus', false) : contextButton('解锁出口', `${g.cost}蜜露 · 只扣费一次`, 'gate', state.players[playerId].honey < g.cost) + contextButton('定位', '移动镜头到出口', 'focus', false));
+  }
+  function renderInspectPanel() {
+    const n = context.type === 'nest' ? state.nests.find(x => x.id === context.id) : state.buildings.find(x => x.id === context.id);
+    if (!n) return;
+    setContext(`${C.players[n.playerId].name}的${n.kind === 'nest' ? '主巢' : '小蚁巢'}`, `${n.tier}级 · 生命${Math.ceil(n.hp)}/${n.maxHp}`, '敌方', contextButton('定位', '查看目标', 'focus', false));
+  }
+
+  function drawMinimap() {
+    if (!minimapOpen || !renderer) return;
+    const canvas = $('minimap'), rect = canvas.getBoundingClientRect();
+    if (canvas.width !== Math.round(rect.width * 1.5) || canvas.height !== Math.round(rect.height * 1.5)) { canvas.width = Math.round(rect.width * 1.5); canvas.height = Math.round(rect.height * 1.5); }
+    const ctx = canvas.getContext('2d');
+    renderer.drawMinimap(ctx, canvas.width, canvas.height);
+  }
+  function handleMinimap(wx, wy) { if (renderer) renderer.focus(wx, wy, false, .42); }
+
+  function showResult() {
+    if (!state || !state.ended || resultShown) return;
+    resultShown = true;
+    const winTeam = state.winnerTeam;
+    const draw = winTeam < 0;
+    const timeDecision = state.endReason === 'time-decision';
+    $('result-kicker').textContent = draw ? '势均力敌' : winTeam === TEAM[playerId] ? '蓝方胜利' : '战斗结束';
+    $('result-title').textContent = draw ? '限时平局' : timeDecision ? '限时结算' : winTeam === TEAM[playerId] ? '蚁群横扫战场' : '主巢已经失守';
+    $('result-sub').textContent = `坚持 ${Math.floor(state.time / 60)} 分 ${Math.floor(state.time % 60)} 秒 · ${timeDecision ? '按幸存主巢、蜜露点和军力判定' : '摧毁敌方全部主巢获胜'}`;
+    $('result-players').innerHTML = C.players.map(p => {
+      const n = state.nests[p.id];
+      return `<div class="result-player" style="color:${p.color}">${p.name}<small>${n.alive ? '主巢幸存' : '主巢摧毁'} · 击杀 ${state.stats.kills[p.id] || 0}</small></div>`;
+    }).join('');
+    const kills = selected.size ? [...selected].filter(id => { const u = state.units.find(x => x.id === id); return u && !u.alive; }).length : 0;
+    $('result-stats').innerHTML = `<div><b>${state.stats.resourcesCaptured[playerId] || 0}</b><span>占领蜜露点</span></div><div><b>${state.stats.nestsDestroyed[playerId] || 0}</b><span>摧毁主巢</span></div><div><b>${state.stats.buildingsDestroyed[playerId] || 0}</b><span>摧毁小蚁巢</span></div><div><b>${state.stats.trained[playerId] || 0}</b><span>训练蚂蚁</span></div>`;
+    $('result-modal').classList.remove('hidden'); input.cancel();
+  }
+
+  window.__ant = {
+    get state() { return state; }, get selected() { return [...selected]; }, get context() { return context; },
+    get renderer() { return renderer; }, get input() { return input; }, get running() { return running; }, get paused() { return paused; },
+    selectAll, selectNest: id => selectNest(R.sourceOf(state, id)), train, upgrade: upgradeSelected,
+    build: padId => contextActionForTest('build', padId), unlockGate: id => R.unlockGate(state, playerId, id),
+    issue: (x, y, targetId) => { const target = R.getTarget(state, targetId); commandAt({ x, y }, target); },
+    tick: seconds => { for (let i = 0; i < seconds * 30; i++) { const ev = R.tick(state, 1 / 30); AI.step(state, 1 / 30); handleEvents(ev); } updateHud(true); },
+    setHoney: n => { state.players[playerId].honey = n; updateHud(true); },
+    openGate: id => { context = { type: 'gate', id }; updateHud(true); },
+    openPad: id => { context = { type: 'pad', id }; updateHud(true); },
+    openResource: id => { context = { type: 'resource', id }; updateHud(true); },
+    setZoom: z => { renderer.camera.zoom = z; renderer.clampCamera(); },
+    spawn: (playerId, type, x, y) => {
+      const u = R.spawnUnit(state, playerId, type, false, false, null, true);
+      if (u) { u.x = x; u.y = y; u.path = []; u.order = { type: 'idle', x, y, targetId: null }; }
+      return u ? [u.id] : [];
+    },
+    focus: (x, y, immediate) => renderer.focus(x, y, immediate),
+    step: seconds => { for (let i = 0; i < Math.round(seconds * 30); i++) { const ev = R.tick(state, 1 / 30); AI.step(state, 1 / 30); renderer.addEvents(ev); } },
+    minimap: () => $('btn-minimap').click(),
+    reset: () => resetGame(false), start: startGame, pause: pauseGame, resume: resumeGame
+  };
+  function contextActionForTest(action, id) { context = { type: 'pad', id }; contextAction(action); }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();

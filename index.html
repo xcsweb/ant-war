@@ -20,58 +20,58 @@
     </div>
 
     <div id="economy" class="hud hidden">
-      <div class="pill honey"><span class="dot honey-dot"></span><b id="honey">300</b><small id="income">+2.2/秒</small></div>
-      <div class="pill pop"><span class="ant-icon">♟</span><b id="pop">0/30</b></div>
+      <div class="pill honey"><span class="dot honey-dot"></span><b id="honey">360</b><small id="income">+2.2/秒</small></div>
+      <div class="pill pop"><b id="pop">0/90</b></div>
     </div>
 
     <div id="right-tools" class="hud hidden">
-      <canvas id="minimap" width="224" height="320"></canvas>
-      <div class="zoom-stack">
-        <button id="zoom-in" class="mini-btn">＋</button>
-        <button id="zoom-out" class="mini-btn">－</button>
-        <button id="focus-home" class="mini-btn home-btn" title="回到蚁后巢">⌂</button>
-        <button id="btn-mute" class="mini-btn" title="静音 / 恢复声音" aria-label="静音切换">♪</button>
-      </div>
+      <button id="btn-minimap" class="mini-btn map-toggle" aria-label="展开小地图">图</button>
+      <canvas id="minimap" width="180" height="250" class="hidden"></canvas>
+      <button id="focus-home" class="mini-btn home-btn" title="回到主巢" aria-label="回到主巢">巢</button>
     </div>
 
     <div id="signals" class="hud"></div>
     <div id="toast" class="hud hidden"></div>
     <div id="tutorial" class="hud hidden">
-      <b>拖动空白处看地图</b><span>框选或全选蚂蚁，再点地面 / 敌人进攻</span><button id="close-tutorial">知道了</button>
+      <div><b>拖空白看路，双指缩放</b><span>点“全军”选蚁群；点蜜露点派兵占领</span></div><button id="close-tutorial" aria-label="关闭教程">×</button>
     </div>
 
-    <div id="army-tools" class="hud hidden">
-      <button id="btn-box" class="tool-btn"><span>▭</span>框选</button>
-      <button id="btn-all" class="tool-btn"><span>◎</span>全选</button>
+    <div id="army-tools" class="hud">
+      <button id="btn-all" class="tool-btn">全军</button>
     </div>
 
     <div id="bottom-panel" class="hud hidden">
+      <button id="panel-collapse" aria-label="收起面板">⌄</button>
       <div id="selection-summary">
-        <div><b id="selection-title">蚁后巢</b><small id="selection-detail">生产蚂蚁，抢占蜜露点</small></div>
-        <div id="selection-count">0</div>
+        <div><b id="selection-title">主巢 · 1级</b><small id="selection-detail">升级蚁巢可解锁高阶蚂蚁</small></div>
+        <div id="selection-count">1级</div>
+      </div>
+      <div id="nest-growth" class="growth-row hidden">
+        <div class="growth-hp"><i id="nest-hp-bar"></i></div>
+        <button id="btn-upgrade" class="upgrade-btn">升级</button>
       </div>
       <div id="context-actions" class="context-row hidden"></div>
       <div id="train-grid" class="train-grid"></div>
-      <div id="queue-line" class="queue-line">训练队列空</div>
+      <div id="queue-line" class="queue-line hidden"></div>
     </div>
 
     <div id="menu" class="screen">
       <div class="menu-glow"></div>
-      <div class="logo-wrap">
-        <div class="logo-ants" aria-hidden="true">🐜</div>
+      <div class="menu-hero">
+        <img class="menu-ant" src="assets/art/avatars/faction-0.webp" alt="琥珀军团蚂蚁指挥官"/>
         <p class="kicker">六巢争霸 · 3V3 轻量即时策略</p>
         <h1>蚂蚁战争</h1>
         <h2>六巢争霸</h2>
-        <p class="menu-sub">抢蜜露 · 养蚁群 · 推掉敌方三座蚁后巢</p>
+        <p class="menu-sub">抢蜜露 · 建小蚁巢 · 养高级蚁群</p>
       </div>
       <div class="mode-card">
         <span class="mode-tag">演兵模式</span>
         <b>你 + 2 名 AI 队友</b><em>VS</em><b>3 名 AI 对手</b>
-        <small>6 座蚁后巢各自独立，一队三巢全毁即败</small>
+        <small>蚁巢升级回血并解锁新兵种 · 摧毁敌方三主巢获胜</small>
       </div>
       <button id="btn-start" class="primary-btn">开始作战</button>
       <button id="btn-help-menu" class="text-btn">操作与规则</button>
-      <p class="menu-foot">原创矢量 Demo · 无需登录 · 真人联机尚未开放</p>
+      <p class="menu-foot">原创美术 · 无需登录 · 真人联机尚未开放</p>
     </div>
 
     <div id="pause-modal" class="modal hidden">
@@ -80,19 +80,21 @@
         <button id="btn-resume" class="primary-btn">继续战斗</button>
         <button id="btn-restart-pause" class="secondary-btn">重新开局</button>
         <button id="btn-help-pause" class="secondary-btn">操作说明</button>
+        <button id="btn-mute" class="secondary-btn">声音：开</button>
         <button id="btn-menu-pause" class="text-btn">返回演兵准备页</button>
       </div>
     </div>
 
     <div id="help-modal" class="modal hidden">
       <div class="modal-card help-card">
-        <p class="kicker">新蚁指挥官手册</p><h2>三步开打</h2>
+        <p class="kicker">新蚁指挥官手册</p><h2>五步开打</h2>
         <div class="help-list">
-          <p><b>1 看地图</b>单指拖空白处，双指可随时拖动 / 缩放；右上角小地图可直接跳转。</p>
-          <p><b>2 选蚁群</b>点“全选”，或点“框选”后拉框；也可从己方蚂蚁身上拖动框选，长按空白处也能框选。</p>
-          <p><b>3 下指令</b>选中后点地面移动，点敌人 / 塔 / 蚁后巢进攻。先抢家门口蜜露点，再爆兵和建塔。</p>
-          <p><b>胜负</b>每位玩家只有一座蚁后巢；同队三座巢全部被毁，该队失败。</p>
-          <p><b>发育</b>蜜露来自基础产出和资源点；人口不足时升级蚁巢。医护蚁治疗，爆裂蚁适合冲塔。</p>
+          <p><b>1 看地图</b>单指拖空白，双指缩放；小地图默认收起，点“图”展开。</p>
+          <p><b>2 选蚁群</b>点“全军”，或从己方蚂蚁身上拖动框选；长按空白也能框选。</p>
+          <p><b>3 占蜜露</b>选中部队后点地面移动、点敌人进攻；让蚂蚁停在蜜露点附近即可占领。</p>
+          <p><b>4 建小蚁巢</b>蜜露点不能建塔。派兵到独立圆形基座，花蜜露建小蚁巢；它和主巢都能出兵。</p>
+          <p><b>5 升级</b>1级产初级蚁，2级解锁中级，3级解锁高阶。升级提高生命上限，并在完成时回满血。</p>
+          <p><b>出口与胜负</b>石门出口花蜜露永久打开；同队三座主巢全毁即败。600秒未分胜负时按幸存主巢、蜜露点和军力结算，小蚁巢不直接决定胜负。</p>
         </div>
         <button id="btn-close-help" class="primary-btn">明白了</button>
       </div>
@@ -110,7 +112,7 @@
       </div>
     </div>
 
-    <div id="frenzy-banner" class="announce hidden"><b>信息素狂潮</b><span>产出提高，蚁后巢受到伤害增加</span></div>
+    <div id="frenzy-banner" class="announce hidden"><b>信息素狂潮</b><span>蜜露产出提高，主巢受到伤害增加</span></div>
   </div>
 </div>
 <script src="js/config.js"></script>

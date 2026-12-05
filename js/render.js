@@ -1,34 +1,70 @@
-/* 原创软糖绘本风 Canvas 渲染；世界坐标与屏幕坐标分离。 */
+/* 原创软糖绘本风 Canvas 渲染；世界坐标与真实 CSS 屏幕坐标分离。 */
 (function (global, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./config.js'));
   else global.AntRenderer = factory(global.AntConfig);
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (C) {
   'use strict';
   const global = typeof globalThis !== 'undefined' ? globalThis : this;
-  const W = 390, H = 844;
   const FONT = '"PingFang SC","Microsoft YaHei",system-ui,sans-serif';
+  const WORLD_W = C.world.width;
+  const WORLD_H = C.world.height;
+  const MAX_STAGE_W = 520;
+  const FALLBACK_H = 844;
 
   function rr(ctx, x, y, w, h, r) {
-    r = Math.min(r, w / 2, h / 2);
+    r = Math.min(Math.max(0, r), w / 2, h / 2);
     ctx.beginPath(); ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
     ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
     ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r); ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
   }
   function circle(ctx, x, y, r) { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); }
+  function ellipse(ctx, x, y, rx, ry, rotation) { ctx.beginPath(); ctx.ellipse(x, y, rx, ry, rotation || 0, 0, Math.PI * 2); }
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function lerp(a, b, t) { return a + (b - a) * t; }
   function hexA(hex, a) {
-    const h = hex.replace('#', ''); const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16);
+    const h = String(hex || '#ffffff').replace('#', '');
+    const n = parseInt(h.length === 3 ? h.split('').map(c => c + c).join('') : h, 16);
+    if (!Number.isFinite(n)) return `rgba(255,255,255,${a})`;
     return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`;
+  }
+  function playerColor(state, id, fallback) {
+    const p = state && state.players && state.players[id];
+    if (p && p.color) return p.color;
+    const cp = C.players[id];
+    return cp ? cp.color : (fallback || '#a99b86');
+  }
+  function seeded(seed) {
+    let s = (seed >>> 0) || 1;
+    return function () {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+  }
+  function polygonPath(ctx, points) {
+    if (!points || !points.length) return false;
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+    ctx.closePath();
+    return true;
+  }
+  function corridorPath(ctx, points) {
+    if (!points || !points.length) return false;
+    ctx.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+    return true;
   }
 
   class Renderer {
     constructor(canvas) {
-      this.canvas = canvas; this.ctx = canvas.getContext('2d');
-      this.W = W; this.H = H; this.dpr = 1; this.scale = 1;
-      this.camera = { x: 250, y: 1740, zoom: C.input.defaultZoom };
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      this.W = 390; this.H = 844; this.dpr = 1; this.scale = 1;
+      this.view = { left: 0, top: 0, scale: 1 };
+      this.camera = { x: C.players[0].x, y: C.players[0].y, zoom: C.input.defaultZoom };
       this.time = 0; this.state = null; this.selected = new Set(); this.box = null;
       this.markers = []; this.effects = []; this.fps = 60; this.frames = 0; this.fpsTime = 0; this.samples = [];
       this.lowDetail = false; this.lastMinimap = 0;
+      this.terrain = null; this.terrainMap = null; this.antSprites = null;
       this.resize();
       if (global.addEventListener) {
         global.addEventListener('resize', () => this.resize());
@@ -37,133 +73,321 @@
     }
 
     resize() {
-      const vw = Math.max(320, global.innerWidth || 390), vh = Math.max(480, global.innerHeight || 844);
-      this.scale = Math.min(vw / W, vh / H);
+      const vw = global.innerWidth || 390;
+      const vh = global.innerHeight || FALLBACK_H;
+      // 手机使用实际 CSS 宽；桌面舞台最宽 520，但高度仍为真实视口高。
+      this.W = Math.min(vw, MAX_STAGE_W);
+      this.H = vh;
       this.dpr = Math.min(global.devicePixelRatio || 1, 1.75);
+      this.scale = 1;
+      // 小游戏 canvas 使用真实窗口逻辑像素；H5 桌面则居中显示手机舞台。
+      this.nativeFullscreen = !global.document && !!(global.tt && global.tt.createCanvas);
+      const left = this.nativeFullscreen ? 0 : Math.max(0, (vw - this.W) / 2);
+      const top = this.nativeFullscreen ? 0 : Math.max(0, (vh - this.H) / 2);
+      if (this.nativeFullscreen) { this.W = vw; this.H = vh; }
       const stage = global.document && global.document.getElementById('stage');
       if (stage) {
-        stage.style.width = W + 'px'; stage.style.height = H + 'px';
-        const left = (vw - W * this.scale) / 2;
-        const top = (vh - H * this.scale) / 2;
-        stage.style.transform = `scale(${this.scale})`;
+        stage.style.width = this.W + 'px'; stage.style.height = this.H + 'px';
+        stage.style.transform = 'none';
         stage.style.left = left + 'px'; stage.style.top = top + 'px';
-        this.view = { left, top, scale: this.scale };
-      } else {
-        this.view = { left: (vw - W * this.scale) / 2, top: (vh - H * this.scale) / 2, scale: this.scale };
       }
-      this.canvas.width = Math.round(W * this.dpr); this.canvas.height = Math.round(H * this.dpr);
-      if (this.canvas.style) { this.canvas.style.width = W + 'px'; this.canvas.style.height = H + 'px'; }
+      this.view = { left, top, scale: 1 };
+      this.canvas.width = Math.round(this.W * this.dpr);
+      this.canvas.height = Math.round(this.H * this.dpr);
+      if (this.canvas.style) {
+        this.canvas.style.width = this.W + 'px'; this.canvas.style.height = this.H + 'px';
+      }
       this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       this.clampCamera();
       this.buildTerrain();
       if (this.onResize) this.onResize();
     }
 
-    setState(state) { this.state = state; this.buildTerrain(); this.clampCamera(); }
-    worldToScreen(x, y) { return { x: (x - this.camera.x) * this.camera.zoom + W / 2, y: (y - this.camera.y) * this.camera.zoom + H / 2 }; }
-    screenToWorld(x, y) { return { x: (x - W / 2) / this.camera.zoom + this.camera.x, y: (y - H / 2) / this.camera.zoom + this.camera.y }; }
-    viewWorld() { return { w: W / this.camera.zoom, h: H / this.camera.zoom, left: this.camera.x - W / this.camera.zoom / 2, top: this.camera.y - H / this.camera.zoom / 2 }; }
+    setState(state) {
+      this.state = state;
+      this.buildTerrain();
+      this.clampCamera();
+    }
+
+    worldToScreen(x, y) {
+      return {
+        x: (x - this.camera.x) * this.camera.zoom + this.W / 2,
+        // 焦点位于 H*0.42；其余世界点沿用同一投影中心偏移。
+        y: (y - this.camera.y) * this.camera.zoom + this.H * 0.42
+      };
+    }
+
+    screenToWorld(x, y) {
+      return {
+        x: (x - this.W / 2) / this.camera.zoom + this.camera.x,
+        y: (y - this.H * 0.42) / this.camera.zoom + this.camera.y
+      };
+    }
+
+    viewWorld() {
+      const zw = this.W / this.camera.zoom;
+      const zh = this.H / this.camera.zoom;
+      const centerScreenY = this.H * 0.42;
+      const centerOffset = centerScreenY - this.H / 2;
+      return {
+        w: zw, h: zh,
+        left: this.camera.x - zw / 2,
+        top: this.camera.y - centerScreenY / this.camera.zoom,
+        right: this.camera.x + zw / 2,
+        bottom: this.camera.y + (this.H - centerScreenY) / this.camera.zoom,
+        screenCenterY: centerScreenY,
+        centerOffset
+      };
+    }
 
     clampCamera() {
-      const z = this.camera.zoom, viewW = W / z, viewH = H / z;
-      if (C.world.width <= viewW) this.camera.x = C.world.width / 2;
-      else this.camera.x = clamp(this.camera.x, viewW / 2, C.world.width - viewW / 2);
-      if (C.world.height <= viewH) this.camera.y = C.world.height / 2;
-      else this.camera.y = clamp(this.camera.y, viewH / 2, C.world.height - viewH / 2);
+      const z = this.camera.zoom;
+      const viewW = this.W / z;
+      const view = this.viewWorld();
+      const topPad = view.top - this.camera.y;
+      const bottomPad = view.bottom - this.camera.y;
+      if (WORLD_W <= viewW) this.camera.x = WORLD_W / 2;
+      else this.camera.x = clamp(this.camera.x, viewW / 2, WORLD_W - viewW / 2);
+      // view 上下不对称：camera.y 的可用区间由屏幕焦点位置决定。
+      const minY = -topPad + 24;
+      const maxY = WORLD_H - bottomPad - 24;
+      if (minY > maxY) this.camera.y = WORLD_H / 2;
+      else this.camera.y = clamp(this.camera.y, minY, maxY);
     }
 
-    pan(dxScreen, dyScreen) { this.camera.x -= dxScreen / this.camera.zoom; this.camera.y -= dyScreen / this.camera.zoom; this.clampCamera(); }
+    pan(dxScreen, dyScreen) {
+      this.camera.x -= dxScreen / this.camera.zoom;
+      this.camera.y -= dyScreen / this.camera.zoom;
+      this.clampCamera();
+    }
+
     zoomAt(factor, sx, sy) {
-      const before = this.screenToWorld(sx == null ? W / 2 : sx, sy == null ? H / 2 : sy);
+      sx = sx == null ? this.W / 2 : sx;
+      sy = sy == null ? this.H / 2 : sy;
+      const before = this.screenToWorld(sx, sy);
       this.camera.zoom = clamp(this.camera.zoom * factor, C.input.minZoom, C.input.maxZoom);
-      const after = this.screenToWorld(sx == null ? W / 2 : sx, sy == null ? H / 2 : sy);
-      this.camera.x += before.x - after.x; this.camera.y += before.y - after.y;
+      const after = this.screenToWorld(sx, sy);
+      this.camera.x += before.x - after.x;
+      this.camera.y += before.y - after.y;
       this.clampCamera();
     }
+
     focus(x, y, immediate) {
-      this.camera.x = x; this.camera.y = y - 55;
+      // immediate 保留给接口兼容；当前镜头无插值状态，两种调用均立即定位。
+      this.camera.x = x;
+      this.camera.y = y;
       this.clampCamera();
+      return { x: this.camera.x, y: this.camera.y, immediate: !!immediate };
     }
-    focusPlayer(id) { const n = this.state && this.state.nests[id]; if (n) this.focus(n.x, n.y, true); }
+
+    focusPlayer(id) {
+      const n = this.state && this.state.nests ? this.state.nests[id] : C.players[id];
+      if (n) this.focus(n.x, n.y, true);
+    }
 
     makeCanvas(w, h) {
-      const canvas = global.document && global.document.createElement ? global.document.createElement('canvas') : (global.tt && global.tt.createCanvas ? global.tt.createCanvas() : null);
+      let canvas = null;
+      if (global.document && global.document.createElement) canvas = global.document.createElement('canvas');
+      else if (global.tt && global.tt.createCanvas) canvas = global.tt.createCanvas();
       if (!canvas) return null;
       canvas.width = w; canvas.height = h;
       return canvas;
     }
 
     buildTerrain() {
-      const canvas = this.makeCanvas(C.world.width, C.world.height);
+      if (!this.ctx || !this.state || !this.state.map) return;
+      const map = this.state.map;
+      if (this.terrain && this.terrainMap === map) return;
+      this.terrain = null;
+      const canvas = this.makeCanvas(WORLD_W, WORLD_H);
       if (!canvas) return;
-      canvas.width = C.world.width; canvas.height = C.world.height;
       const ctx = canvas.getContext('2d');
-      const grad = ctx.createLinearGradient(0, 0, 0, C.world.height);
-      grad.addColorStop(0, '#302535'); grad.addColorStop(.45, '#4a343d'); grad.addColorStop(1, '#382932');
-      ctx.fillStyle = grad; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const rand = seeded(731942);
 
-      // 柔和土壤斑块。
-      let seed = 91827;
-      const rand = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-      for (let i = 0; i < 190; i++) {
-        const x = rand() * C.world.width, y = rand() * C.world.height, r = 25 + rand() * 110;
-        ctx.fillStyle = i % 3 ? 'rgba(116,79,76,.075)' : 'rgba(24,17,28,.09)';
-        ctx.beginPath(); ctx.ellipse(x, y, r, r * (.4 + rand() * .7), rand() * 3, 0, Math.PI * 2); ctx.fill();
+      const bg = ctx.createLinearGradient(0, 0, WORLD_W * .35, WORLD_H);
+      bg.addColorStop(0, '#17131f'); bg.addColorStop(.36, '#211827'); bg.addColorStop(.7, '#1a1420'); bg.addColorStop(1, '#120e18');
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+      // 深空背景中的微尘与远处岩层，不作为可行走地面。
+      for (let i = 0; i < 1500; i++) {
+        const x = rand() * WORLD_W, y = rand() * WORLD_H;
+        const r = .5 + rand() * 2.4;
+        ctx.fillStyle = rand() < .55 ? `rgba(153,123,157,${.025 + rand() * .07})` : `rgba(5,4,9,${.08 + rand() * .16})`;
+        circle(ctx, x, y, r); ctx.fill();
+      }
+      for (let i = 0; i < 80; i++) {
+        const x = rand() * WORLD_W, y = rand() * WORLD_H;
+        ctx.strokeStyle = `rgba(114,83,121,${.035 + rand() * .04})`;
+        ctx.lineWidth = 1 + rand() * 3;
+        ctx.beginPath(); ctx.moveTo(x, y);
+        ctx.quadraticCurveTo(x + 35 + rand() * 90, y - 20 + rand() * 40, x + 100 + rand() * 150, y + 10 - rand() * 30);
+        ctx.stroke();
       }
 
-      // 三条主通道与横向连接，边缘像被蚁群长期打磨过的土路。
+      const regions = map.regions || [];
+      const corridors = map.corridors || [];
       ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-      const roads = this.state ? this.state.map.roads : global.AntMap.createMap().roads;
-      for (const road of roads) {
-        ctx.beginPath(); road.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
-        ctx.strokeStyle = 'rgba(28,20,27,.5)'; ctx.lineWidth = 164; ctx.stroke();
-        ctx.strokeStyle = '#66504a'; ctx.lineWidth = 142; ctx.stroke();
-        ctx.strokeStyle = 'rgba(132,102,79,.24)'; ctx.lineWidth = 118; ctx.stroke();
-        ctx.setLineDash([5, 28]); ctx.strokeStyle = 'rgba(238,199,139,.13)'; ctx.lineWidth = 3; ctx.stroke(); ctx.setLineDash([]);
-      }
 
-      // 小石子与菌丝，全部程序化。
-      for (let i = 0; i < 520; i++) {
-        const x = rand() * C.world.width, y = rand() * C.world.height;
-        if (rand() < .55) {
-          ctx.fillStyle = rand() < .5 ? 'rgba(20,15,23,.25)' : 'rgba(202,164,124,.16)';
-          ctx.beginPath(); ctx.ellipse(x, y, 1 + rand() * 4, 1 + rand() * 2.5, rand() * 3, 0, Math.PI * 2); ctx.fill();
-        } else {
-          ctx.strokeStyle = 'rgba(193,164,189,.08)'; ctx.lineWidth = 1.5;
-          ctx.beginPath(); ctx.moveTo(x, y); ctx.quadraticCurveTo(x + 8, y - 9, x + 17, y - 3); ctx.stroke();
-        }
-      }
+      // 外暗岩：先宽后窄形成厚重的洞穴边缘。
+      for (const road of corridors) this.strokeCorridor(ctx, road, 25, '#100c15');
+      for (const region of regions) this.fillRegion(ctx, region, 28, '#100c15');
+      for (const road of corridors) this.strokeCorridor(ctx, road, 15, '#302636');
+      for (const region of regions) this.fillRegion(ctx, region, 16, '#302636');
+      for (const road of corridors) this.strokeCorridor(ctx, road, 7, '#493741');
+      for (const region of regions) this.fillRegion(ctx, region, 7, '#493741');
 
-      if (this.state) {
-        for (const o of this.state.map.obstacles) this.drawRock(ctx, o, true);
-        for (const n of this.state.map.nests) {
-          const p = C.players[n.playerId];
-          const g = ctx.createRadialGradient(n.x, n.y, 20, n.x, n.y, 145);
-          g.addColorStop(0, hexA(p.color, .2)); g.addColorStop(1, hexA(p.color, 0));
-          ctx.fillStyle = g; circle(ctx, n.x, n.y, 145); ctx.fill();
-        }
+      // 中层土色与内层菌毯微光。
+      for (const road of corridors) this.strokeCorridor(ctx, road, 0, '#66504a');
+      for (const region of regions) this.fillRegion(ctx, region, 0, '#66504a');
+      for (const road of corridors) this.strokeCorridor(ctx, road, -15, 'rgba(105,82,72,.72)');
+      for (const region of regions) this.fillRegion(ctx, region, -10, 'rgba(105,82,72,.7)');
+
+      ctx.save();
+      for (const region of regions) {
+        const g = ctx.createRadialGradient(region.x, region.y, 20, region.x, region.y, Math.max(region.rx || 200, region.ry || 200) * 1.15);
+        g.addColorStop(0, 'rgba(112,91,79,.32)');
+        g.addColorStop(.68, 'rgba(83,65,65,.15)');
+        g.addColorStop(1, 'rgba(46,34,48,0)');
+        this.fillRegion(ctx, region, -16, g);
+      }
+      ctx.restore();
+
+      for (const road of corridors) this.strokeCorridor(ctx, road, -Math.min(24, road.width * .16), 'rgba(133,105,82,.18)');
+      for (const region of regions) this.strokeRegion(ctx, region, -18, 'rgba(184,151,117,.11)', 3);
+      for (const region of regions) this.strokeRegion(ctx, region, 4, 'rgba(164,126,137,.16)', 2);
+
+      this.drawTerrainTexture(ctx, map, rand);
+
+      // 主巢附近的势力色菌毯，只在地表层绘制。
+      for (const n of map.nests || []) {
+        const color = playerColor(this.state, n.playerId);
+        const g = ctx.createRadialGradient(n.x, n.y, 16, n.x, n.y, 150);
+        g.addColorStop(0, hexA(color, .18)); g.addColorStop(.65, hexA(color, .06)); g.addColorStop(1, hexA(color, 0));
+        ctx.fillStyle = g; circle(ctx, n.x, n.y, 150); ctx.fill();
       }
       this.terrain = canvas;
+      this.terrainMap = map;
+    }
+
+    strokeCorridor(ctx, road, inset, style) {
+      const pts = road.points || [];
+      if (pts.length < 2) return;
+      const width = Math.max(12, (road.width || 150) + inset * 2);
+      ctx.beginPath(); corridorPath(ctx, pts);
+      ctx.strokeStyle = style; ctx.lineWidth = width; ctx.stroke();
+    }
+
+    regionTrace(ctx, region, inset) {
+      const poly = region.polygon || [];
+      if (!poly.length) return false;
+      if (!inset) return polygonPath(ctx, poly);
+      // 以区域中心收缩/扩张路径；polygon 本身仍是命中与小地图的真实边界。
+      const cx = region.x != null ? region.x : poly.reduce((s, p) => s + p.x, 0) / poly.length;
+      const cy = region.y != null ? region.y : poly.reduce((s, p) => s + p.y, 0) / poly.length;
+      const scale = Math.max(.45, 1 + inset / Math.max(80, Math.min(region.rx || 240, region.ry || 240)));
+      const pts = poly.map(p => ({ x: cx + (p.x - cx) * scale, y: cy + (p.y - cy) * scale }));
+      return polygonPath(ctx, pts);
+    }
+
+    fillRegion(ctx, region, inset, style) {
+      ctx.beginPath();
+      if (!this.regionTrace(ctx, region, inset)) return;
+      ctx.fillStyle = style; ctx.fill();
+    }
+
+    strokeRegion(ctx, region, inset, style, width) {
+      ctx.beginPath();
+      if (!this.regionTrace(ctx, region, inset)) return;
+      ctx.strokeStyle = style; ctx.lineWidth = width || 2; ctx.stroke();
+    }
+
+    drawTerrainTexture(ctx, map, rand) {
+      const all = (map.regions || []).concat(map.corridors || []);
+      // 沿真实 polygon / 路径撒装饰，避免在深空背景上遍布石子。
+      for (let i = 0; i < 1500; i++) {
+        const item = all[Math.floor(rand() * all.length)];
+        let x, y;
+        if (item.polygon) {
+          const a = item.polygon[Math.floor(rand() * item.polygon.length)];
+          const cx = item.x, cy = item.y;
+          const t = Math.sqrt(rand()) * .88;
+          x = lerp(cx, a.x, t) + (rand() - .5) * 45;
+          y = lerp(cy, a.y, t) + (rand() - .5) * 45;
+        } else if (item.points && item.points.length > 1) {
+          const seg = 1 + Math.floor(rand() * (item.points.length - 1));
+          const a = item.points[seg - 1], b = item.points[seg];
+          const t = rand(), normal = Math.atan2(b.y - a.y, b.x - a.x) + Math.PI / 2;
+          const off = (rand() - .5) * (item.width || 140) * .8;
+          x = lerp(a.x, b.x, t) + Math.cos(normal) * off;
+          y = lerp(a.y, b.y, t) + Math.sin(normal) * off;
+        } else continue;
+
+        if (rand() < .56) {
+          const r = .8 + rand() * 4.2;
+          ctx.fillStyle = rand() < .5 ? 'rgba(22,15,25,.3)' : 'rgba(202,169,133,.16)';
+          ellipse(ctx, x, y, r * (1 + rand()), r * .65, rand() * Math.PI); ctx.fill();
+          if (r > 3) {
+            ctx.strokeStyle = 'rgba(226,196,158,.1)'; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(x - r * .5, y - r * .4); ctx.lineTo(x + r * .3, y - r * .7); ctx.stroke();
+          }
+        } else if (rand() < .78) {
+          // 菌丝有分叉与微光，不使用旧道路虚线。
+          ctx.strokeStyle = `rgba(194,164,201,${.055 + rand() * .08})`;
+          ctx.lineWidth = .8 + rand() * 1.1;
+          ctx.beginPath(); ctx.moveTo(x, y);
+          ctx.quadraticCurveTo(x + 7 + rand() * 8, y - 8 - rand() * 8, x + 17 + rand() * 14, y - 4 - rand() * 12);
+          ctx.stroke();
+          if (rand() < .35) {
+            ctx.beginPath(); ctx.moveTo(x + 10, y - 7); ctx.lineTo(x + 14 + rand() * 6, y - 15); ctx.stroke();
+          }
+        } else {
+          this.drawSmallRock(ctx, x, y, 4 + rand() * 12, rand() * Math.PI);
+        }
+      }
+
+      // 较大的岩石轮廓集中在区域边缘附近。
+      for (const region of map.regions || []) {
+        for (let i = 0; i < 7; i++) {
+          const p = region.polygon[Math.floor(rand() * region.polygon.length)];
+          if (!p) continue;
+          const x = lerp(region.x, p.x, .88 + rand() * .08);
+          const y = lerp(region.y, p.y, .88 + rand() * .08);
+          this.drawRock(ctx, { x, y, rx: 12 + rand() * 25, ry: 8 + rand() * 18 }, true);
+        }
+      }
+    }
+
+    drawSmallRock(ctx, x, y, r, angle) {
+      ctx.save(); ctx.translate(x, y); ctx.rotate(angle);
+      ctx.fillStyle = 'rgba(32,26,40,.5)'; ctx.strokeStyle = 'rgba(16,12,22,.45)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(-r, r * .45); ctx.lineTo(-r * .65, -r * .55); ctx.lineTo(r * .15, -r); ctx.lineTo(r, -r * .15); ctx.lineTo(r * .55, r * .7); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = 'rgba(157,142,164,.12)';
+      ctx.beginPath(); ctx.moveTo(-r * .55, -r * .45); ctx.lineTo(r * .1, -r * .8); ctx.lineTo(r * .45, -r * .15); ctx.lineTo(-r * .1, 0); ctx.closePath(); ctx.fill();
+      ctx.restore();
     }
 
     drawRock(ctx, o, world) {
-      ctx.save(); ctx.translate(o.x, o.y);
-      ctx.fillStyle = 'rgba(16,12,20,.35)'; ctx.beginPath(); ctx.ellipse(8, 15, o.rx * 1.05, o.ry * .85, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#302a3b'; ctx.strokeStyle = '#211b29'; ctx.lineWidth = 7;
-      ctx.beginPath();
-      ctx.moveTo(-o.rx * .7, o.ry * .65); ctx.lineTo(-o.rx, -o.ry * .1); ctx.lineTo(-o.rx * .45, -o.ry * .8);
-      ctx.lineTo(o.rx * .35, -o.ry); ctx.lineTo(o.rx, -o.ry * .2); ctx.lineTo(o.rx * .65, o.ry * .7); ctx.closePath(); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = 'rgba(135,126,154,.18)';
-      ctx.beginPath(); ctx.moveTo(-o.rx * .45, -o.ry * .65); ctx.lineTo(o.rx * .25, -o.ry * .8); ctx.lineTo(o.rx * .55, -o.ry * .15); ctx.lineTo(-o.rx * .2, -o.ry * .1); ctx.closePath(); ctx.fill();
-      ctx.restore();
+      if (!o || !Number.isFinite(o.x) || !Number.isFinite(o.y)) return;
+      const rx = o.rx || o.radius || 18, ry = o.ry || rx * .7;
+      this.drawSmallRock(ctx, o.x, o.y, Math.max(rx, ry), world ? .2 : 0);
+    }
+
+    addMarker(x, y, type) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      this.markers.push({ x, y, life: .85, max: .85, type: type === 'attack' ? 'attack' : 'move' });
+      if (this.markers.length > 30) this.markers.shift();
     }
 
     addEvents(events) {
       if (!events) return;
       for (const e of events) {
         if (e.type === 'command') this.markers.push({ x: e.x, y: e.y, life: .85, max: .85, type: e.targetId ? 'attack' : 'move' });
-        if (['resource-captured', 'build-complete', 'nest-destroyed', 'frenzy', 'explosion', 'heal'].includes(e.type) || (e.type === 'projectile-hit' && e.splash > 0)) {
-          this.effects.push({ ...e, life: e.type === 'heal' ? .45 : e.type === 'explosion' ? .7 : 1.2, max: e.type === 'heal' ? .45 : e.type === 'explosion' ? .7 : 1.2, color: e.type === 'heal' ? '#a9ffe0' : e.type === 'explosion' ? '#ffb35c' : e.playerId != null ? C.players[e.playerId].color : '#ffd45c' });
+        if (['resource-captured', 'build-complete', 'nest-destroyed', 'frenzy', 'explosion', 'heal', 'gate-opened'].includes(e.type) || (e.type === 'projectile-hit' && e.splash > 0)) {
+          const life = e.type === 'heal' ? .45 : e.type === 'explosion' ? .7 : 1.2;
+          this.effects.push({
+            ...e, life, max: life,
+            color: e.type === 'heal' ? '#a9ffe0' : e.type === 'explosion' ? '#ffb35c' : e.playerId != null ? playerColor(this.state, e.playerId) : '#ffd45c'
+          });
         }
       }
       if (this.markers.length > 30) this.markers.shift();
@@ -172,7 +396,12 @@
     frame(dt) {
       this.time += dt;
       this.frames++; this.fpsTime += dt;
-      if (this.fpsTime >= .5) { this.fps = Math.round(this.frames / this.fpsTime); this.samples.push(this.fps); if (this.samples.length > 120) this.samples.shift(); this.frames = 0; this.fpsTime = 0; }
+      if (this.fpsTime >= .5) {
+        this.fps = Math.round(this.frames / this.fpsTime);
+        this.samples.push(this.fps);
+        if (this.samples.length > 120) this.samples.shift();
+        this.frames = 0; this.fpsTime = 0;
+      }
       for (const m of this.markers) m.life -= dt;
       this.markers = this.markers.filter(m => m.life > 0);
       for (const e of this.effects) e.life -= dt;
@@ -182,202 +411,474 @@
     draw() {
       const ctx = this.ctx;
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-      ctx.clearRect(0, 0, W, H);
-      ctx.fillStyle = '#17101d'; ctx.fillRect(0, 0, W, H);
+      ctx.clearRect(0, 0, this.W, this.H);
+      ctx.fillStyle = '#100b16'; ctx.fillRect(0, 0, this.W, this.H);
       if (!this.state) return;
       const z = this.camera.zoom;
+      const cy = this.H * .42;
       ctx.save();
-      ctx.translate(W / 2, H / 2); ctx.scale(z, z); ctx.translate(-this.camera.x, -this.camera.y);
+      ctx.translate(this.W / 2, cy); ctx.scale(z, z); ctx.translate(-this.camera.x, -this.camera.y);
       const view = this.viewWorld();
       if (this.terrain) ctx.drawImage(this.terrain, 0, 0);
       this.drawTerritory(ctx, view);
+      this.drawPads(ctx, view);
       this.drawResources(ctx, view);
+      this.drawGates(ctx, view);
       this.drawNests(ctx, view);
       this.drawBuildings(ctx, view);
       this.drawUnits(ctx, view);
-      this.drawProjectiles(ctx);
-      this.drawMarkers(ctx);
+      this.drawProjectiles(ctx, view);
+      this.drawMarkers(ctx, view);
       ctx.restore();
       this.drawSelectionBox(ctx);
       this.drawEdgeHints(ctx);
     }
 
     drawTerritory(ctx, view) {
-      if (this.lowDetail) return;
+      const state = this.state;
       ctx.save(); ctx.lineCap = 'round';
-      for (const n of this.state.map.resources) {
-        if (n.owner < 0) continue;
-        const p = this.state.players[n.owner];
+      for (const n of state.map.resources || []) {
+        if (n.owner < 0 || !this.isVisible(n.x, n.y, 100)) continue;
+        const p = state.players[n.owner];
         if (!p || !p.alive) continue;
-        const nest = this.state.nests[n.owner];
-        ctx.strokeStyle = hexA(p.color, .13); ctx.lineWidth = 18;
-        ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.quadraticCurveTo((n.x + nest.x) / 2 + 25, (n.y + nest.y) / 2, nest.x, nest.y); ctx.stroke();
+        const nest = state.nests[n.owner];
+        if (nest) {
+          ctx.strokeStyle = hexA(p.color, .1); ctx.lineWidth = 14;
+          ctx.beginPath(); ctx.moveTo(n.x, n.y);
+          ctx.quadraticCurveTo((n.x + nest.x) / 2 + 25, (n.y + nest.y) / 2, nest.x, nest.y); ctx.stroke();
+        }
         const pulse = 1 + Math.sin(this.time * 2 + n.id) * .04;
-        ctx.strokeStyle = hexA(p.color, .5); ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.ellipse(n.x, n.y + 8, 61 * pulse, 38 * pulse, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = hexA(p.color, .48); ctx.lineWidth = 3;
+        ellipse(ctx, n.x, n.y + 8, 59 * pulse, 36 * pulse); ctx.stroke();
       }
       ctx.restore();
     }
 
     isVisible(x, y, pad) {
       const v = this.viewWorld(); pad = pad || 100;
-      return x > v.left - pad && x < v.left + v.w + pad && y > v.top - pad && y < v.top + v.h + pad;
+      return x > v.left - pad && x < v.right + pad && y > v.top - pad && y < v.bottom + pad;
     }
 
     drawResources(ctx, view) {
-      for (const n of this.state.map.resources) {
-        if (!this.isVisible(n.x, n.y, 100)) continue;
-        const owner = n.owner >= 0 ? this.state.players[n.owner] : null;
+      const state = this.state;
+      for (const n of state.map.resources || []) {
+        if (!this.isVisible(n.x, n.y, 105)) continue;
+        const owner = n.owner >= 0 ? state.players[n.owner] : null;
         const color = owner ? owner.color : '#a89a83';
+        const rich = n.richness === 'rich';
+        const home = n.richness === 'home' || n.home;
         ctx.save(); ctx.translate(n.x, n.y);
-        ctx.fillStyle = 'rgba(15,10,18,.3)'; ctx.beginPath(); ctx.ellipse(0, 20, 55, 25, 0, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = owner ? hexA(owner.color, .13) : 'rgba(190,174,133,.07)';
-        circle(ctx, 0, 0, 57); ctx.fill();
-        ctx.strokeStyle = hexA(color, n.capture ? .9 : .45); ctx.lineWidth = 3;
-        ctx.setLineDash(n.owner < 0 ? [7, 7] : []); ctx.beginPath(); ctx.ellipse(0, 10, 52, 31, 0, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(10,7,14,.34)'; ellipse(ctx, 2, 20, rich ? 62 : 53, 24); ctx.fill();
+        const glow = ctx.createRadialGradient(0, 0, 8, 0, 0, 60);
+        glow.addColorStop(0, owner ? hexA(color, .19) : 'rgba(207,187,132,.1)'); glow.addColorStop(1, hexA(color, 0));
+        ctx.fillStyle = glow; circle(ctx, 0, 0, 62); ctx.fill();
 
-        // 蜜露晶体 / 蚜虫。
-        const rich = n.kind === 'rich';
-        for (let i = 0; i < (rich ? 5 : 3); i++) {
-          const a = i * 2.2 + n.id, x = Math.cos(a) * (17 + i * 4), y = Math.sin(a) * 11 - 8;
-          ctx.save(); ctx.translate(x, y); ctx.rotate(-.3 + i * .2);
-          ctx.fillStyle = i % 2 ? '#a9e866' : '#72cf58'; ctx.strokeStyle = '#28452c'; ctx.lineWidth = 2;
-          ctx.beginPath(); ctx.ellipse(0, 0, 10, 7, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-          circle(ctx, 7, -2, 4); ctx.fill(); ctx.stroke();
-          ctx.strokeStyle = '#d9ffb0'; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.moveTo(-4, -4); ctx.lineTo(1, -6); ctx.stroke();
-          ctx.restore();
+        // 归属环：实线为已占领，虚线为中立；争夺进度另行显示。
+        ctx.strokeStyle = hexA(color, n.capture ? .95 : .5); ctx.lineWidth = 3;
+        if (n.owner < 0) ctx.setLineDash([7, 7]);
+        ellipse(ctx, 0, 10, rich ? 59 : 51, rich ? 36 : 31); ctx.stroke();
+        ctx.setLineDash([]);
+        if (owner) {
+          ctx.fillStyle = hexA(color, .13); ellipse(ctx, 0, 10, rich ? 59 : 51, rich ? 36 : 31); ctx.fill();
+          ctx.fillStyle = color; circle(ctx, -47, -19, 8); ctx.fill();
+          ctx.strokeStyle = '#251a24'; ctx.lineWidth = 2; ctx.stroke();
         }
-        ctx.fillStyle = '#ffd85c'; ctx.strokeStyle = '#6f4c25'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.moveTo(-19, 10); ctx.lineTo(-11, -3); ctx.lineTo(-3, 10); ctx.closePath(); ctx.fill(); ctx.stroke();
-        if (rich) {
-          ctx.font = `900 12px ${FONT}`; ctx.textAlign = 'center'; ctx.fillStyle = '#fff0a7'; ctx.strokeStyle = '#3c2a21'; ctx.lineWidth = 3;
-          ctx.strokeText('富蜜', 0, -42); ctx.fillText('富蜜', 0, -42);
+
+        // 蜜露晶簇：多切面、高光与悬浮蜜滴。
+        const count = rich ? 5 : 3;
+        for (let i = 0; i < count; i++) {
+          const a = i * 2.15 + n.id * .37;
+          const x = Math.cos(a) * (12 + i * 5);
+          const y = Math.sin(a) * 8 + 3;
+          const h = (rich ? 25 : 18) + (i % 2) * 6;
+          this.drawHoneyCrystal(ctx, x, y, 8 + (i % 2) * 2, h, -.3 + i * .19);
         }
-        if (n.capture) this.worldBar(ctx, 0, -52, 70, n.capture.progress / C.match.captureSeconds, C.players[n.capture.playerId].color, 7);
-        else {
-          ctx.font = `800 11px ${FONT}`; ctx.textAlign = 'center'; ctx.fillStyle = owner ? '#fff5e6' : '#c9bda9';
-          ctx.strokeStyle = '#241a25'; ctx.lineWidth = 3;
-          const label = owner ? `${owner.short} · +${(C.match.resourceIncomePerSecond + (n.building && n.building.type === 'ranch' ? C.match.ranchIncomePerSecond : 0)).toFixed(1)}/s` : '中立蜜露点';
-          ctx.strokeText(label, 0, 43); ctx.fillText(label, 0, 43);
+
+        // 蚜虫与蜜露：小虫有头胸腹、触角和腿，而非旧牧场建筑。
+        const aphids = home ? 2 : rich ? 3 : 2;
+        for (let i = 0; i < aphids; i++) {
+          const a = -1.1 + i * 1.15 + Math.sin(n.id) * .2;
+          this.drawAphid(ctx, Math.cos(a) * 31, 14 + Math.sin(a) * 8, .72 + (i % 2) * .1, a);
         }
-        if (n.building && n.building.type === 'ranch') {
-          ctx.fillStyle = '#8f6745'; ctx.strokeStyle = '#3b2a24'; ctx.lineWidth = 3;
-          rr(ctx, -24, 20, 48, 24, 9); ctx.fill(); ctx.stroke();
-          ctx.fillStyle = '#a9e468'; for (let i = 0; i < 3; i++) { circle(ctx, -13 + i * 12, 29, 5); ctx.fill(); }
+        const bob = Math.sin(this.time * 2.8 + n.id) * 2;
+        ctx.fillStyle = '#ffe88c'; ctx.shadowColor = '#ffd45c'; ctx.shadowBlur = 10;
+        ctx.beginPath(); ctx.moveTo(0, -37 + bob); ctx.quadraticCurveTo(7, -27 + bob, 0, -23 + bob); ctx.quadraticCurveTo(-7, -27 + bob, 0, -37 + bob); ctx.fill();
+        ctx.shadowBlur = 0;
+
+        if (rich) this.label(ctx, '富蜜', 0, -49, '#fff0a7', 12);
+        if (n.capture) {
+          const claimant = playerColor(state, n.capture.playerId, '#ffd45c');
+          this.worldBar(ctx, 0, -58, 72, n.capture.progress / C.match.captureSeconds, claimant, 7);
+          this.label(ctx, '占领中', 0, -66, '#fff4df', 10);
+        } else {
+          const rate = C.match.resourceIncomePerSecond;
+          const label = owner ? `${owner.short} · +${rate.toFixed(2)}/s` : `${home ? '巢区蜜露' : '中立蜜露'} +${rate.toFixed(2)}/s`;
+          this.label(ctx, label, 0, 47, owner ? '#fff5e6' : '#c9bda9', 10.5);
         }
         ctx.restore();
       }
     }
 
+    drawHoneyCrystal(ctx, x, y, w, h, rotation) {
+      ctx.save(); ctx.translate(x, y); ctx.rotate(rotation);
+      ctx.fillStyle = '#8c5928'; ctx.strokeStyle = '#4d3222'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(-w * .7, h * .35); ctx.lineTo(-w, -h * .25); ctx.lineTo(-w * .2, -h); ctx.lineTo(w * .65, -h * .35); ctx.lineTo(w * .8, h * .3); ctx.closePath(); ctx.fill(); ctx.stroke();
+      const g = ctx.createLinearGradient(-w, -h, w, h * .4);
+      g.addColorStop(0, '#fff4a4'); g.addColorStop(.38, '#ffd45c'); g.addColorStop(1, '#d88932');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.moveTo(-w * .55, h * .28); ctx.lineTo(-w * .72, -h * .23); ctx.lineTo(-w * .16, -h * .82); ctx.lineTo(w * .45, -h * .28); ctx.lineTo(w * .55, h * .25); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,221,.65)';
+      ctx.beginPath(); ctx.moveTo(-w * .16, -h * .8); ctx.lineTo(-w * .3, -h * .15); ctx.lineTo(-w * .55, h * .22); ctx.lineTo(-w * .42, -h * .28); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,246,177,.55)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(-w * .12, -h * .62); ctx.lineTo(-w * .18, h * .1); ctx.stroke();
+      ctx.restore();
+    }
+
+    drawAphid(ctx, x, y, scale, facing) {
+      ctx.save(); ctx.translate(x, y); ctx.rotate(facing + Math.PI / 2); ctx.scale(scale, scale);
+      ctx.strokeStyle = '#314526'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+      for (let side = -1; side <= 1; side += 2) {
+        ctx.beginPath(); ctx.moveTo(side * 4, 1); ctx.lineTo(side * 10, 6); ctx.moveTo(side * 4, 5); ctx.lineTo(side * 9, 11); ctx.stroke();
+      }
+      ctx.fillStyle = '#8fdb62'; ctx.strokeStyle = '#2c492b'; ctx.lineWidth = 1.8;
+      ellipse(ctx, 0, 4, 8, 10); ctx.fill(); ctx.stroke();
+      circle(ctx, 0, -6, 5); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = '#d9ffb0'; ctx.lineWidth = 1.3;
+      ctx.beginPath(); ctx.moveTo(-4, 0); ctx.quadraticCurveTo(0, -3, 4, 0); ctx.stroke();
+      ctx.restore();
+    }
+
+    drawPads(ctx, view) {
+      const state = this.state;
+      for (const pad of state.map.buildPads || []) {
+        if (!this.isVisible(pad.x, pad.y, 80)) continue;
+        const linked = pad.buildingId && state.buildings.find(b => b.id === pad.buildingId && b.alive);
+        if (linked) continue;
+        const own = pad.home >= 0 ? playerColor(state, pad.home) : '#b8a58d';
+        ctx.save(); ctx.translate(pad.x, pad.y);
+        ctx.fillStyle = 'rgba(10,7,14,.35)'; ellipse(ctx, 3, 14, 43, 23); ctx.fill();
+        ctx.fillStyle = 'rgba(55,44,51,.85)'; ctx.strokeStyle = '#281e29'; ctx.lineWidth = 6;
+        ellipse(ctx, 0, 6, 36, 23); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#5d5154'; ctx.strokeStyle = hexA(own, .55); ctx.lineWidth = 2.5;
+        ellipse(ctx, 0, 3, 29, 18); ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = 'rgba(224,202,171,.25)'; ctx.lineWidth = 2;
+        for (let i = 0; i < 6; i++) {
+          const a = i / 6 * Math.PI * 2;
+          ctx.beginPath(); ctx.moveTo(Math.cos(a) * 23, 3 + Math.sin(a) * 14); ctx.lineTo(Math.cos(a) * 30, 3 + Math.sin(a) * 20); ctx.stroke();
+        }
+        // 空基座的锤子提示，独立于资源点。
+        const bob = Math.sin(this.time * 3 + pad.id) * 2;
+        ctx.translate(0, -35 + bob);
+        ctx.fillStyle = '#f3c778'; ctx.strokeStyle = '#3c2b28'; ctx.lineWidth = 2;
+        ctx.save(); ctx.rotate(-.55); rr(ctx, -3, -2, 6, 20, 2); ctx.fill(); ctx.stroke(); ctx.restore();
+        rr(ctx, -12, -12, 23, 9, 3); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    drawGates(ctx, view) {
+      const state = this.state;
+      // 与 map.barrierBlocks 同源：横向岩墙只在真正开门的位置留出缺口。
+      for (const wall of state.map.barriers || []) {
+        if (!this.isVisible((wall.x1 + wall.x2) / 2, wall.y, 700)) continue;
+        const wallGates = (state.map.gates || []).filter(g => g.wall === wall.id);
+        ctx.save(); ctx.lineCap = 'round';
+        let cursor = wall.x1;
+        const intervals = wallGates.sort((a, b) => a.x - b.x).map(g => ({ a: g.x - g.halfWidth, b: g.x + g.halfWidth, open: g.open }));
+        const segments = [];
+        for (const hole of intervals) {
+          if (hole.a > cursor) segments.push([cursor, hole.a]);
+          if (hole.open) segments.push([hole.a, hole.b]);
+          cursor = Math.max(cursor, hole.b);
+        }
+        if (cursor < wall.x2) segments.push([cursor, wall.x2]);
+        for (const [x1, x2] of segments) {
+          if (x2 - x1 < 8) continue;
+          ctx.strokeStyle = '#17121e'; ctx.lineWidth = 62;
+          ctx.beginPath(); ctx.moveTo(x1, wall.y); ctx.lineTo(x2, wall.y); ctx.stroke();
+          ctx.strokeStyle = '#393040'; ctx.lineWidth = 46;
+          ctx.beginPath(); ctx.moveTo(x1, wall.y - 3); ctx.lineTo(x2, wall.y - 3); ctx.stroke();
+          ctx.strokeStyle = '#55475c'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(x1, wall.y - 23); ctx.lineTo(x2, wall.y - 23); ctx.stroke();
+          for (let x = x1 + 45; x < x2; x += 95) {
+            ctx.fillStyle = '#29222f'; ctx.strokeStyle = '#17111d'; ctx.lineWidth = 3;
+            ctx.beginPath(); ctx.moveTo(x - 24, wall.y - 20); ctx.lineTo(x - 5, wall.y - 36); ctx.lineTo(x + 23, wall.y - 18); ctx.lineTo(x + 14, wall.y + 20); ctx.lineTo(x - 18, wall.y + 22); ctx.closePath(); ctx.fill(); ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+      for (const gate of state.map.gates || []) {
+        if (!this.isVisible(gate.x, gate.y, 170)) continue;
+        const openedBy = gate.openedBy == null ? null : state.players[gate.openedBy];
+        ctx.save(); ctx.translate(gate.x, gate.y); ctx.rotate(gate.angle || 0);
+        const hw = gate.halfWidth || 90;
+        const thick = gate.thickness || 24;
+        if (gate.open) {
+          // 开放：残缺石门框 + 通道光，不再用实体路障封住。
+          ctx.fillStyle = '#3b3040'; ctx.strokeStyle = '#17111b'; ctx.lineWidth = 5;
+          for (const side of [-1, 1]) {
+            ctx.save(); ctx.translate(side * hw * .82, 0); ctx.rotate(side * .08);
+            ctx.beginPath(); ctx.moveTo(-15, -thick); ctx.lineTo(13, -thick * .8); ctx.lineTo(10, thick * .8); ctx.lineTo(-12, thick); ctx.closePath(); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = 'rgba(190,166,202,.16)'; ctx.fillRect(-8, -thick * .7, 6, thick * 1.2);
+            ctx.restore();
+          }
+          const beam = ctx.createLinearGradient(-hw, 0, hw, 0);
+          beam.addColorStop(0, 'rgba(113,234,204,0)'); beam.addColorStop(.5, 'rgba(143,255,220,.24)'); beam.addColorStop(1, 'rgba(113,234,204,0)');
+          ctx.fillStyle = beam; ctx.fillRect(-hw * .8, -thick * .55, hw * 1.6, thick * 1.1);
+          ctx.strokeStyle = 'rgba(164,255,224,.5)'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(-hw * .6, 0); ctx.lineTo(hw * .6, 0); ctx.stroke();
+        } else {
+          // 封闭：石门、晶簇与木刺共同构成路障。
+          ctx.fillStyle = 'rgba(8,6,12,.45)'; ellipse(ctx, 5, 12, hw + 16, thick + 15); ctx.fill();
+          ctx.fillStyle = '#342b3b'; ctx.strokeStyle = '#17111b'; ctx.lineWidth = 6;
+          ctx.beginPath(); ctx.moveTo(-hw, -thick); ctx.lineTo(hw * .88, -thick * .85); ctx.lineTo(hw, thick * .7); ctx.lineTo(-hw * .92, thick); ctx.closePath(); ctx.fill(); ctx.stroke();
+          ctx.strokeStyle = 'rgba(166,147,177,.25)'; ctx.lineWidth = 2;
+          for (let i = -2; i <= 2; i++) {
+            ctx.beginPath(); ctx.moveTo(i * hw * .32, -thick * .7); ctx.lineTo(i * hw * .27 + 9, thick * .65); ctx.stroke();
+          }
+          for (let i = 0; i < 5; i++) {
+            const x = -hw * .7 + i * hw * .34;
+            ctx.fillStyle = i % 2 ? '#6b536f' : '#80647d'; ctx.strokeStyle = '#211724'; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.moveTo(x - 9, -thick * .65); ctx.lineTo(x, -thick - 17 - (i % 3) * 5); ctx.lineTo(x + 10, -thick * .55); ctx.closePath(); ctx.fill(); ctx.stroke();
+          }
+          ctx.strokeStyle = '#8a6041'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+          for (let i = 0; i < 4; i++) {
+            const x = -hw * .55 + i * hw * .35;
+            ctx.beginPath(); ctx.moveTo(x - 13, thick + 7); ctx.lineTo(x + 7, -thick - 10); ctx.stroke();
+          }
+          ctx.fillStyle = '#d7b36d'; circle(ctx, 0, 0, 12); ctx.fill(); ctx.strokeStyle = '#4a3425'; ctx.lineWidth = 3; ctx.stroke();
+          ctx.fillStyle = '#3c2a25'; ctx.font = `1000 13px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('×', 0, 1); ctx.textBaseline = 'alphabetic';
+        }
+        ctx.restore();
+
+        const labelY = gate.y - (gate.thickness || 24) - 38;
+        if (!gate.open) {
+          this.label(ctx, `${gate.name || '隘口'} · ${gate.cost} 蜜露`, gate.x, labelY, '#ffe0a0', 11, true);
+        } else {
+          this.label(ctx, openedBy ? `${gate.name || '隘口'} · ${openedBy.short}已开启` : `${gate.name || '隘口'} · 已开启`, gate.x, labelY, '#a9f5dc', 10, true);
+        }
+      }
+    }
+
     drawNests(ctx, view) {
-      for (const n of this.state.nests) {
-        if (!this.isVisible(n.x, n.y, 150)) continue;
-        const p = this.state.players[n.playerId];
+      for (const n of this.state.nests || []) {
+        if (!this.isVisible(n.x, n.y, 160)) continue;
+        const p = this.state.players[n.playerId] || C.players[n.playerId];
+        const color = p ? p.color : '#a99b86';
         ctx.save(); ctx.translate(n.x, n.y);
         if (!n.alive) {
           ctx.globalAlpha = .55; ctx.fillStyle = '#211923'; ctx.strokeStyle = '#120e15'; ctx.lineWidth = 7;
-          ctx.beginPath(); ctx.ellipse(0, 15, 67, 44, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-          ctx.fillStyle = '#0b080e'; ctx.beginPath(); ctx.ellipse(0, 13, 32, 22, 0, 0, Math.PI * 2); ctx.fill();
-          ctx.font = `900 13px ${FONT}`; ctx.textAlign = 'center'; ctx.fillStyle = '#b8a7b6'; ctx.fillText('已失守', 0, -38);
+          ellipse(ctx, 0, 15, 67, 44); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#0b080e'; ellipse(ctx, 0, 13, 32, 22); ctx.fill();
+          this.label(ctx, '已失守', 0, -38, '#b8a7b6', 13);
           ctx.restore(); continue;
         }
         const pulse = 1 + Math.sin(this.time * 2.4 + n.playerId) * .025; ctx.scale(pulse, pulse);
-        const g = ctx.createRadialGradient(0, 5, 20, 0, 5, 80); g.addColorStop(0, '#8b624b'); g.addColorStop(1, '#49333a');
-        ctx.fillStyle = 'rgba(15,10,18,.35)'; ctx.beginPath(); ctx.ellipse(5, 31, 76, 41, 0, 0, Math.PI * 2); ctx.fill();
+        const g = ctx.createRadialGradient(0, 5, 20, 0, 5, 88); g.addColorStop(0, '#946a50'); g.addColorStop(1, '#49333a');
+        ctx.fillStyle = 'rgba(15,10,18,.35)'; ellipse(ctx, 5, 31, 76, 41); ctx.fill();
         ctx.fillStyle = g; ctx.strokeStyle = '#261b24'; ctx.lineWidth = 7;
         ctx.beginPath(); ctx.moveTo(-67, 24); ctx.bezierCurveTo(-78, -28, -38, -61, 0, -61); ctx.bezierCurveTo(43, -61, 78, -24, 67, 24); ctx.bezierCurveTo(48, 51, -48, 51, -67, 24); ctx.closePath(); ctx.fill(); ctx.stroke();
-        ctx.fillStyle = '#1a121b'; ctx.beginPath(); ctx.ellipse(0, 20, 35, 25, 0, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = hexA(p.color, .8); ctx.lineWidth = 4; ctx.stroke();
 
-        // 巢内蚁后：可爱大头、触角和小皇冠。
+        // 阶位通过外层石环、角与刻纹体现，而不仅是颜色。
+        this.drawNestTier(ctx, n.tier || 1, color, false);
+        ctx.fillStyle = '#1a121b'; ellipse(ctx, 0, 20, 35, 25); ctx.fill();
+        ctx.strokeStyle = hexA(color, .85); ctx.lineWidth = 4; ctx.stroke();
         ctx.save(); ctx.translate(0, 4);
-        ctx.fillStyle = p.color; ctx.strokeStyle = '#2a1d26'; ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.ellipse(0, 9, 20, 15, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = color; ctx.strokeStyle = '#2a1d26'; ctx.lineWidth = 2.5;
+        ellipse(ctx, 0, 9, 20, 15); ctx.fill(); ctx.stroke();
         circle(ctx, 0, -9, 17); ctx.fill(); ctx.stroke();
         ctx.strokeStyle = '#2a1d26'; ctx.lineWidth = 2;
         ctx.beginPath(); ctx.moveTo(-8, -22); ctx.quadraticCurveTo(-17, -35, -20, -29); ctx.moveTo(8, -22); ctx.quadraticCurveTo(17, -35, 20, -29); ctx.stroke();
         ctx.fillStyle = '#fff'; circle(ctx, -6, -10, 4); ctx.fill(); circle(ctx, 6, -10, 4); ctx.fill();
         ctx.fillStyle = '#251824'; circle(ctx, -5, -9, 2); ctx.fill(); circle(ctx, 7, -9, 2); ctx.fill();
-        ctx.fillStyle = '#ffd45c'; ctx.beginPath(); ctx.moveTo(-11, -26); ctx.lineTo(-14, -38); ctx.lineTo(-4, -32); ctx.lineTo(1, -42); ctx.lineTo(7, -32); ctx.lineTo(16, -38); ctx.lineTo(12, -25); ctx.closePath(); ctx.fill(); ctx.stroke();
+        if ((n.tier || 1) >= 2) {
+          ctx.fillStyle = '#ffd45c'; ctx.strokeStyle = '#5b3b25'; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.moveTo(-13, -25); ctx.lineTo(-16, -38); ctx.lineTo(-5, -31); ctx.lineTo(0, -43); ctx.lineTo(6, -31); ctx.lineTo(17, -38); ctx.lineTo(13, -25); ctx.closePath(); ctx.fill(); ctx.stroke();
+        }
         ctx.restore();
 
-        // 巢徽和玩家编号。
-        ctx.fillStyle = p.color; ctx.strokeStyle = '#251a24'; ctx.lineWidth = 3;
+        ctx.fillStyle = color; ctx.strokeStyle = '#251a24'; ctx.lineWidth = 3;
         circle(ctx, -57, -44, 18); ctx.fill(); ctx.stroke();
-        ctx.fillStyle = '#1e1720'; ctx.font = `1000 13px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(p.short, -57, -43);
-        ctx.textBaseline = 'alphabetic';
-        if (n.hp < n.maxHp) this.worldBar(ctx, 0, -82, 95, n.hp / n.maxHp, p.color, 8, `${Math.ceil(n.hp / 10) / 10}`);
-        else {
-          ctx.font = `900 12px ${FONT}`; ctx.textAlign = 'center'; ctx.fillStyle = '#fff1df'; ctx.strokeStyle = '#251a24'; ctx.lineWidth = 3;
-          ctx.strokeText(`${p.name}的蚁后巢`, 0, -77); ctx.fillText(`${p.name}的蚁后巢`, 0, -77);
+        ctx.fillStyle = '#1e1720'; ctx.font = `1000 13px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(p ? p.short : '', -57, -43); ctx.textBaseline = 'alphabetic';
+        if (n.hp < n.maxHp) this.worldBar(ctx, 0, -88, 100, n.hp / n.maxHp, color, 8, `${Math.ceil(n.hp)}`);
+        else this.label(ctx, `${p ? p.name : '蚁后巢'} · ${n.tier || 1}级`, 0, -82, '#fff1df', 12);
+        if (n.upgradeRemaining > 0) {
+          const total = this.upgradeTotal(n, false);
+          this.worldBar(ctx, 0, -108, 78, 1 - n.upgradeRemaining / total, '#8fc8ff', 5);
+          this.label(ctx, `升级至 ${n.upgradingTo} 级`, 0, -115, '#c7e6ff', 9.5);
         }
-        if (n.hitFlash > 0) { ctx.globalAlpha = n.hitFlash * 3; ctx.fillStyle = '#fff'; circle(ctx, 0, 0, 68); ctx.fill(); ctx.globalAlpha = 1; }
+        if (n.hitFlash > 0) { ctx.globalAlpha = Math.min(.65, n.hitFlash * 3); ctx.fillStyle = '#fff'; circle(ctx, 0, 0, 68); ctx.fill(); ctx.globalAlpha = 1; }
         ctx.restore();
       }
+    }
+
+    drawNestTier(ctx, tier, color, small) {
+      tier = clamp(tier || 1, 1, 3);
+      const scale = small ? .62 : 1;
+      ctx.save(); ctx.scale(scale, scale);
+      ctx.strokeStyle = tier >= 2 ? '#d3b078' : '#79604e';
+      ctx.lineWidth = tier >= 3 ? 4 : 2.5;
+      for (let i = 0; i < tier + 1; i++) {
+        const a = Math.PI * (.15 + i * .7 / Math.max(1, tier));
+        const x = Math.cos(a) * 58, y = Math.sin(a) * 33 + 8;
+        ctx.beginPath(); ctx.moveTo(x - 5, y + 3); ctx.lineTo(x, y - (tier >= 3 ? 12 : 8)); ctx.lineTo(x + 5, y + 3); ctx.stroke();
+      }
+      if (tier >= 2) {
+        ctx.strokeStyle = hexA(color, .7); ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(0, 8, 46, Math.PI * 1.08, Math.PI * 1.92); ctx.stroke();
+      }
+      if (tier >= 3) {
+        ctx.fillStyle = '#ffd45c';
+        for (const x of [-34, 0, 34]) {
+          ctx.beginPath(); ctx.moveTo(x - 4, -52); ctx.lineTo(x, -64); ctx.lineTo(x + 4, -52); ctx.closePath(); ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    upgradeTotal(n, small) {
+      const def = C.match.levels[clamp((n.upgradingTo || n.tier || 1) - 1, 0, 2)];
+      return Math.max(.1, def.upgradeTime || 1);
     }
 
     drawBuildings(ctx, view) {
-      for (const node of this.state.map.resources) {
-        const b = node.building;
-        if (!b || !this.isVisible(b.x, b.y, 80)) continue;
-        const p = this.state.players[node.owner];
+      const state = this.state;
+      for (const b of state.buildings || []) {
+        if (!b.alive || !this.isVisible(b.x, b.y, 100)) continue;
+        const p = state.players[b.playerId];
+        const color = p ? p.color : '#a99782';
         ctx.save(); ctx.translate(b.x, b.y);
         if (!b.complete) {
-          ctx.strokeStyle = '#e6c184'; ctx.lineWidth = 4; ctx.setLineDash([6, 6]); circle(ctx, 0, 0, 25); ctx.stroke(); ctx.setLineDash([]);
-          this.worldBar(ctx, 0, -39, 52, 1 - b.remaining / C.match.buildTime, '#ffd45c', 6);
+          const progress = clamp(1 - b.remaining / Math.max(.1, C.match.smallNestBuildTime), 0, 1);
+          ctx.strokeStyle = '#e6c184'; ctx.lineWidth = 4; ctx.setLineDash([6, 6]);
+          ellipse(ctx, 0, 5, 34, 22); ctx.stroke(); ctx.setLineDash([]);
+          ctx.globalAlpha = .45 + progress * .55;
+          ctx.fillStyle = '#6d5141'; ctx.strokeStyle = '#2b1d25'; ctx.lineWidth = 4;
+          ctx.beginPath(); ctx.moveTo(-25, 19); ctx.lineTo(-18, -13 * progress); ctx.quadraticCurveTo(0, -30 * progress, 18, -13 * progress); ctx.lineTo(25, 19); ctx.closePath(); ctx.fill(); ctx.stroke();
+          ctx.globalAlpha = 1;
+          this.worldBar(ctx, 0, -43, 62, progress, '#ffd45c', 6);
+          this.label(ctx, `建造 ${Math.floor(progress * 100)}%`, 0, -51, '#ffe5a8', 10);
           ctx.restore(); continue;
         }
+
+        ctx.fillStyle = 'rgba(10,7,14,.35)'; ellipse(ctx, 4, 20, 43, 23); ctx.fill();
         ctx.fillStyle = '#3b2a31'; ctx.strokeStyle = '#211820'; ctx.lineWidth = 5;
-        ctx.beginPath(); ctx.moveTo(-25, 19); ctx.lineTo(-18, -13); ctx.quadraticCurveTo(0, -30, 18, -13); ctx.lineTo(25, 19); ctx.closePath(); ctx.fill(); ctx.stroke();
-        ctx.fillStyle = '#72523e'; ctx.beginPath(); ctx.ellipse(0, 15, 26, 12, 0, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = p ? p.color : '#a99782'; ctx.strokeStyle = '#251b24'; ctx.lineWidth = 3;
-        circle(ctx, 0, -9, 12); ctx.fill(); ctx.stroke();
-        ctx.fillStyle = '#1a131c'; ctx.beginPath(); ctx.ellipse(0, -8, 6, 5, 0, 0, Math.PI * 2); ctx.fill();
-        if (b.tier) { ctx.fillStyle = '#ffd45c'; for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.moveTo(i * 9, -23); ctx.lineTo(i * 9 + 3, -31); ctx.lineTo(i * 9 + 6, -23); ctx.fill(); } }
-        if (b.hp < b.maxHp) this.worldBar(ctx, 0, -43, 48, b.hp / b.maxHp, '#ffb05c', 5);
+        ctx.beginPath(); ctx.moveTo(-29, 19); ctx.lineTo(-21, -15); ctx.quadraticCurveTo(0, -35, 21, -15); ctx.lineTo(29, 19); ctx.closePath(); ctx.fill(); ctx.stroke();
+        const nestGrad = ctx.createRadialGradient(-7, -8, 3, 0, 4, 34);
+        nestGrad.addColorStop(0, '#9a7254'); nestGrad.addColorStop(1, '#5b403a');
+        ctx.fillStyle = nestGrad;
+        ctx.beginPath(); ctx.moveTo(-23, 17); ctx.lineTo(-16, -11); ctx.quadraticCurveTo(0, -26, 16, -11); ctx.lineTo(23, 17); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#1a131c'; ellipse(ctx, 0, 11, 13, 10); ctx.fill();
+        ctx.strokeStyle = hexA(color, .9); ctx.lineWidth = 2.5; ctx.stroke();
+        ctx.fillStyle = color; circle(ctx, -20, -17, 6); ctx.fill(); ctx.strokeStyle = '#251b24'; ctx.lineWidth = 2; ctx.stroke();
+        this.drawNestTier(ctx, b.tier || 1, color, true);
+
+        if (b.upgradeRemaining > 0) {
+          this.worldBar(ctx, 0, -52, 58, 1 - b.upgradeRemaining / this.upgradeTotal(b, true), '#8fc8ff', 5);
+        } else if (b.queue && b.queue.length && b.queue[0].total) {
+          const q = b.queue[0];
+          this.worldBar(ctx, 0, -52, 58, 1 - q.remaining / q.total, color, 4);
+        }
+        if (b.hp < b.maxHp) this.worldBar(ctx, 0, -61, 60, b.hp / b.maxHp, '#ffb05c', 5, `${Math.ceil(b.hp)}`);
+        else this.label(ctx, `小蚁巢 ${b.tier || 1}级`, 0, -57, '#f6e7d4', 9.5);
+        if (b.hitFlash > 0) { ctx.globalAlpha = Math.min(.55, b.hitFlash * 3); ctx.fillStyle = '#fff'; circle(ctx, 0, 0, 38); ctx.fill(); ctx.globalAlpha = 1; }
         ctx.restore();
       }
     }
 
+    antGeometry(u) {
+      const trait = C.players[u.playerId] ? C.players[u.playerId].trait : 'round';
+      const tier = this.unitTier(u);
+      let size = u.type === 'major' ? 1.2 : u.type === 'archer' || u.type === 'medic' ? .9 : 1;
+      if (tier >= 3) size *= 1.1;
+      if (trait === 'long') size *= 1.04;
+      if (trait === 'double') size *= .96;
+      const head = u.type === 'major' ? 11.5 : 8;
+      return { trait, tier, size, head, abdomen: u.type === 'bomber' ? 12 : u.type === 'acid' ? 10.5 : 8 };
+    }
+
+    unitTier(u) {
+      if (u.tier) return clamp(u.tier, 1, 3);
+      const roster = C.factions[u.playerId] && C.factions[u.playerId].roster;
+      const entry = roster && roster.find(r => r.type === u.type);
+      return entry ? entry.tier : 1;
+    }
+
     drawAnt(ctx, u, selected) {
-      const p = this.state.players[u.playerId];
+      const p = this.state.players[u.playerId] || C.players[u.playerId];
       const def = C.units[u.type];
-      const size = u.type === 'major' ? 1.28 : u.type === 'archer' || u.type === 'medic' ? .9 : 1;
+      const geo = this.antGeometry(u);
+      const { trait, tier, size, head, abdomen } = geo;
       ctx.save(); ctx.translate(u.x, u.y);
       if (selected) {
         ctx.strokeStyle = '#baffdf'; ctx.lineWidth = 2.5; ctx.globalAlpha = .95;
-        ctx.beginPath(); ctx.ellipse(0, 5, u.radius + 8, (u.radius + 8) * .62, 0, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = 1;
+        ellipse(ctx, 0, 5, u.radius + 8, (u.radius + 8) * .62); ctx.stroke(); ctx.globalAlpha = 1;
       }
-      ctx.fillStyle = 'rgba(10,7,13,.28)'; ctx.beginPath(); ctx.ellipse(1, 7, 12 * size, 6 * size, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.rotate(u.facing + Math.PI / 2); // 素材默认头朝上。
+      ctx.fillStyle = 'rgba(10,7,13,.3)'; ellipse(ctx, 1, 7, 12 * size, 6 * size); ctx.fill();
+      ctx.rotate((u.facing == null ? 0 : u.facing) + Math.PI / 2); // 素材默认头朝上。
       const walk = Math.sin(u.walk + Number(String(u.id).split(':')[1] || 0)) * 2.5;
       ctx.scale(size, size);
-      ctx.strokeStyle = '#2a1b22'; ctx.lineWidth = 2.2; ctx.lineCap = 'round';
+      ctx.lineCap = 'round'; ctx.strokeStyle = '#2a1b22'; ctx.lineWidth = 2.2;
       for (let side = -1; side <= 1; side += 2) {
         for (let i = 0; i < 3; i++) {
           const y = -5 + i * 6, swing = i % 2 ? walk : -walk;
-          ctx.beginPath(); ctx.moveTo(side * 4, y); ctx.lineTo(side * (10 + Math.abs(swing) * .3), y + swing * .5); ctx.lineTo(side * 15, y + 5 + swing); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(side * 4, y); ctx.lineTo(side * (10 + Math.abs(swing) * .3), y + swing * .5); ctx.lineTo(side * (trait === 'long' ? 18 : 15), y + 5 + swing); ctx.stroke();
         }
       }
-      // 腹部、胸、头。
+
+      // 腹部因势力与兵种变化；高阶增加背纹、尖刺和体积。
       ctx.fillStyle = p.color; ctx.strokeStyle = '#2a1b22'; ctx.lineWidth = 2.2;
-      ctx.beginPath(); ctx.ellipse(0, 10, u.type === 'major' ? 10 : 8, 12, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = u.type === 'acid' ? '#b9e957' : '#704637';
-      ctx.beginPath(); ctx.ellipse(0, 0, 6.5, 7, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      const headR = u.type === 'major' ? 11 : 8;
+      ellipse(ctx, 0, 10, trait === 'double' ? abdomen * .82 : abdomen, trait === 'long' ? 14 : 12); ctx.fill(); ctx.stroke();
+      if (trait === 'double') {
+        ellipse(ctx, -5, 13, abdomen * .48, 9); ctx.fill(); ctx.stroke();
+        ellipse(ctx, 5, 13, abdomen * .48, 9); ctx.fill(); ctx.stroke();
+      }
+      ctx.strokeStyle = hexA(p.dark || '#2a1b22', .85); ctx.lineWidth = 1.3;
+      for (let i = 0; i < Math.min(3, tier); i++) {
+        ctx.beginPath(); ctx.moveTo(-abdomen * .55, 7 + i * 4); ctx.quadraticCurveTo(0, 10 + i * 3, abdomen * .55, 7 + i * 4); ctx.stroke();
+      }
+      if (tier >= 3) {
+        ctx.fillStyle = '#f6d28a';
+        for (const side of [-1, 1]) {
+          ctx.beginPath(); ctx.moveTo(side * abdomen * .7, 8); ctx.lineTo(side * (abdomen + 5), 4); ctx.lineTo(side * abdomen * .8, 13); ctx.closePath(); ctx.fill();
+        }
+      }
+
+      ctx.fillStyle = u.type === 'acid' ? '#a9d957' : '#704637';
+      ellipse(ctx, 0, 0, 6.5, 7); ctx.fill(); ctx.stroke();
+      if (tier >= 2) {
+        ctx.strokeStyle = '#e6c28a'; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.moveTo(-5, -2); ctx.lineTo(0, -5); ctx.lineTo(5, -2); ctx.stroke();
+      }
+
+      // 头型：round 圆润、long 细长、double 宽头；tier 决定角/巨颚。
       ctx.fillStyle = u.hitFlash > 0 ? '#ffffff' : def.color;
-      circle(ctx, 0, -10, headR); ctx.fill(); ctx.stroke();
-      // 触角。
+      if (trait === 'long') ellipse(ctx, 0, -11, head * .82, head * 1.12);
+      else if (trait === 'double') ellipse(ctx, 0, -10, head * 1.18, head * .86);
+      else circle(ctx, 0, -10, head);
+      ctx.fill(); ctx.stroke();
+      if (tier >= 2 || u.type === 'major') {
+        ctx.strokeStyle = tier >= 3 ? '#fff0c2' : '#d6b17a'; ctx.lineWidth = tier >= 3 ? 3 : 2.3;
+        ctx.beginPath(); ctx.moveTo(-head * .65, -17); ctx.quadraticCurveTo(-head * 1.05, -23, -head * .9, -26);
+        ctx.moveTo(head * .65, -17); ctx.quadraticCurveTo(head * 1.05, -23, head * .9, -26); ctx.stroke();
+      }
+      if (tier >= 3 && u.type !== 'major') {
+        ctx.fillStyle = '#ffe0a0';
+        ctx.beginPath(); ctx.moveTo(-3, -20); ctx.lineTo(0, -29); ctx.lineTo(3, -20); ctx.closePath(); ctx.fill();
+      }
+
+      // 触角、眼睛、上颚。
       ctx.strokeStyle = '#2a1b22'; ctx.lineWidth = 1.8;
       ctx.beginPath(); ctx.moveTo(-4, -17); ctx.quadraticCurveTo(-11, -24, -9, -28); ctx.moveTo(4, -17); ctx.quadraticCurveTo(11, -24, 9, -28); ctx.stroke();
-      // 眼睛。
       ctx.fillStyle = '#fff'; circle(ctx, -3.5, -12, 2.5); ctx.fill(); circle(ctx, 3.5, -12, 2.5); ctx.fill();
       ctx.fillStyle = '#1d141d'; circle(ctx, -3, -11.5, 1.2); ctx.fill(); circle(ctx, 4, -11.5, 1.2); ctx.fill();
-      if (u.type === 'major') {
-        ctx.strokeStyle = '#fff0c2'; ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.moveTo(-7, -17); ctx.lineTo(-12, -22); ctx.moveTo(7, -17); ctx.lineTo(12, -22); ctx.stroke();
-      } else if (u.type === 'archer') {
-        ctx.strokeStyle = '#d8f4a0'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, -8, 13, -1.1, 1.1); ctx.stroke();
+      const mandible = trait === 'mandible' || u.type === 'major' ? 5.5 : 3;
+      ctx.strokeStyle = '#3a2420'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(-3, -19); ctx.lineTo(-5, -19 - mandible); ctx.lineTo(-1, -21 - mandible);
+      ctx.moveTo(3, -19); ctx.lineTo(5, -19 - mandible); ctx.lineTo(1, -21 - mandible); ctx.stroke();
+
+      if (u.type === 'archer') {
+        ctx.strokeStyle = '#e1f7ad'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, -7, 13, -1.1, 1.1); ctx.stroke();
       } else if (u.type === 'acid') {
         ctx.fillStyle = '#e8ff8a'; circle(ctx, 0, 12, 3 + Math.sin(this.time * 5) * .6); ctx.fill();
       } else if (u.type === 'medic') {
@@ -387,21 +888,23 @@
         ctx.fillStyle = Math.sin(this.time * 10) > 0 ? '#ffeb69' : '#ff745c'; circle(ctx, 9, -23, 2.5); ctx.fill();
       }
       ctx.restore();
-      if (u.hp < u.maxHp || selected) this.worldBar(ctx, u.x, u.y - u.radius - 12, 29, u.hp / u.maxHp, p.color, 4);
+      if (u.hp < u.maxHp || selected) this.worldBar(ctx, u.x, u.y - u.radius - 14, 29, u.hp / u.maxHp, p.color, 4);
     }
 
     buildAntSprites() {
-      if (this.antSprites || !this.makeCanvas(76, 76)) return;
+      if (this.antSprites || !this.makeCanvas(84, 84)) return;
       this.antSprites = {};
       const oldTime = this.time;
-      for (let playerId = 0; playerId < 6; playerId++) {
-        for (const type of Object.keys(C.units)) {
-          const canvas = this.makeCanvas(76, 76);
+      const types = new Set();
+      for (const faction of C.factions || []) for (const entry of faction.roster || []) types.add(entry.type);
+      if (!types.size) Object.keys(C.units).forEach(t => types.add(t));
+      for (let playerId = 0; playerId < C.players.length; playerId++) {
+        for (const type of types) {
+          const canvas = this.makeCanvas(84, 84);
           const ctx = canvas.getContext('2d');
-          const fake = { id: 'sprite:1', type, playerId, x: 38, y: 38, radius: 16, facing: 0, walk: 0, hp: 100, maxHp: 100, hitFlash: 0 };
+          const fake = { id: 'sprite:1', type, playerId, x: 42, y: 42, radius: 16, facing: 0, walk: 0, hp: 100, maxHp: 100, hitFlash: 0 };
           const oldState = this.state, oldSelected = this.selected;
           this.state = { players: C.players }; this.selected = new Set(); this.time = 0;
-          // 以 38,38 为中心烘焙；血条不烘焙，仍按实时状态绘制。
           this.drawAnt(ctx, fake, false);
           this.state = oldState; this.selected = oldSelected;
           this.antSprites[playerId + ':' + type] = canvas;
@@ -411,77 +914,79 @@
     }
 
     drawUnits(ctx, view) {
-      const selected = this.selected;
       const v = this.viewWorld();
       let visible = 0;
-      for (const u of this.state.units) if (u.alive && u.x > v.left - 50 && u.x < v.left + v.w + 50 && u.y > v.top - 50 && u.y < v.top + v.h + 50) visible++;
+      for (const u of this.state.units) {
+        if (u.alive && u.x > v.left - 55 && u.x < v.right + 55 && u.y > v.top - 55 && u.y < v.bottom + 55) visible++;
+      }
       const useSprites = visible > 65;
       if (useSprites) this.buildAntSprites();
       for (const u of this.state.units) {
-        if (!u.alive || u.x < v.left - 50 || u.x > v.left + v.w + 50 || u.y < v.top - 50 || u.y > v.top + v.h + 50) continue;
-        if (useSprites && this.antSprites) this.drawAntSprite(ctx, u, selected.has(u.id));
-        else this.drawAnt(ctx, u, selected.has(u.id));
+        if (!u.alive || u.x < v.left - 55 || u.x > v.right + 55 || u.y < v.top - 55 || u.y > v.bottom + 55) continue;
+        if (useSprites && this.antSprites) this.drawAntSprite(ctx, u, this.selected.has(u.id));
+        else this.drawAnt(ctx, u, this.selected.has(u.id));
       }
     }
 
     drawAntSprite(ctx, u, selected) {
-      const def = C.units[u.type];
-      const size = u.type === 'major' ? 1.28 : u.type === 'archer' || u.type === 'medic' ? .9 : 1;
+      const p = this.state.players[u.playerId] || C.players[u.playerId];
       if (selected) {
         ctx.strokeStyle = '#baffdf'; ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.ellipse(u.x, u.y + 5, u.radius + 8, (u.radius + 8) * .62, 0, 0, Math.PI * 2); ctx.stroke();
+        ellipse(ctx, u.x, u.y + 5, u.radius + 8, (u.radius + 8) * .62); ctx.stroke();
       }
       const sprite = this.antSprites[u.playerId + ':' + u.type];
       if (sprite) {
-        ctx.save(); ctx.translate(u.x, u.y); ctx.rotate(u.facing + Math.PI / 2);
-        const drawSize = 76;
+        ctx.save(); ctx.translate(u.x, u.y); ctx.rotate((u.facing == null ? 0 : u.facing) + Math.PI / 2);
         if (u.hitFlash > 0) ctx.globalAlpha = .72;
-        ctx.drawImage(sprite, -drawSize / 2, -drawSize / 2, drawSize, drawSize);
+        // 精灵烘焙时已经应用体型，这里按原尺寸绘制，避免二次放大。
+        ctx.drawImage(sprite, -42, -42, 84, 84);
         ctx.restore();
       }
-      // 密集 LOD 仍保留兵种轮廓标识，避免六兵种只剩颜色和血量差异。
-      const glyph = { archer: '弓', major: '巨', acid: '酸', medic: '十', bomber: '爆' }[u.type];
+      const def = C.units[u.type];
+      const glyph = def ? def.glyph : ({ archer: '弓', major: '巨', acid: '酸', medic: '十', bomber: '爆' }[u.type]);
       if (glyph) {
-        ctx.font = '900 8px "Microsoft YaHei",sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = `900 8px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.lineWidth = 2.5; ctx.strokeStyle = 'rgba(25,16,24,.9)';
         ctx.strokeText(glyph, u.x + 12, u.y - 13);
-        ctx.fillStyle = u.type === 'medic' ? '#eafff5' : u.type === 'acid' ? '#d9ff78' : u.type === 'bomber' ? '#ffb06e' : '#fff3d2';
-        ctx.fillText(glyph, u.x + 12, u.y - 13);
+        ctx.fillStyle = '#fff3d2'; ctx.fillText(glyph, u.x + 12, u.y - 13);
       }
-      if (u.hp < u.maxHp || selected) this.worldBar(ctx, u.x, u.y - u.radius - 12, 29, u.hp / u.maxHp, this.state.players[u.playerId].color, 4);
+      if (u.hp < u.maxHp || selected) this.worldBar(ctx, u.x, u.y - u.radius - 14, 29, u.hp / u.maxHp, p.color, 4);
     }
 
-    drawProjectiles(ctx) {
-      for (const p of this.state.projectiles) {
-        ctx.fillStyle = p.type === 'acid' ? '#c8f56b' : p.type === 'tower' ? '#8ff0df' : '#ffe08a';
+    drawProjectiles(ctx, view) {
+      for (const p of this.state.projectiles || []) {
+        if (view && !this.isVisible(p.x, p.y, 40)) continue;
+        ctx.fillStyle = p.type === 'acid' ? '#c8f56b' : p.type === 'nest' ? '#8ff0df' : '#ffe08a';
         ctx.strokeStyle = '#30202a'; ctx.lineWidth = 1.5;
         circle(ctx, p.x, p.y, p.type === 'acid' ? 6 : 4); ctx.fill(); ctx.stroke();
       }
     }
 
-    drawMarkers(ctx) {
+    drawMarkers(ctx, view) {
       for (const m of this.markers) {
+        if (view && !this.isVisible(m.x, m.y, 100)) continue;
         const t = m.life / m.max, r = 15 + (1 - t) * 24;
         ctx.globalAlpha = t; ctx.strokeStyle = m.type === 'attack' ? '#ff9a83' : '#a8ffe0'; ctx.lineWidth = 3;
         ctx.beginPath(); ctx.arc(m.x, m.y, r, 0, Math.PI * 2); ctx.stroke();
-        ctx.beginPath(); ctx.arc(m.x, m.y, 4, 0, Math.PI * 2); ctx.fillStyle = ctx.strokeStyle; ctx.fill();
+        circle(ctx, m.x, m.y, 4); ctx.fillStyle = ctx.strokeStyle; ctx.fill();
         ctx.globalAlpha = 1;
       }
       for (const e of this.effects) {
+        if (view && !this.isVisible(e.x, e.y, 180)) continue;
         const t = 1 - e.life / e.max;
         ctx.globalAlpha = 1 - t; ctx.strokeStyle = e.color; ctx.lineWidth = 5 * (1 - t) + 1;
         if (e.type === 'heal' && e.sourceX != null) {
           ctx.beginPath(); ctx.moveTo(e.sourceX, e.sourceY); ctx.lineTo(e.x, e.y); ctx.stroke();
-          ctx.fillStyle = e.color; ctx.font = '900 13px sans-serif'; ctx.textAlign = 'center';
+          ctx.fillStyle = e.color; ctx.font = `900 13px ${FONT}`; ctx.textAlign = 'center';
           ctx.fillText('+' + Math.round(e.amount || 0), e.x, e.y - 22 - t * 12);
         } else if (e.type === 'explosion' || (e.type === 'projectile-hit' && e.splash > 0)) {
           const radius = e.type === 'explosion' ? (e.radius || 80) : (e.splash || 45);
           ctx.fillStyle = e.color; ctx.globalAlpha = (1 - t) * .18;
           circle(ctx, e.x, e.y, radius * (.35 + t * .65)); ctx.fill();
           ctx.globalAlpha = 1 - t;
-          circle(ctx, e.x, e.y, radius * (.35 + t * .65)); ctx.stroke();
+          ctx.beginPath(); ctx.arc(e.x, e.y, radius * (.35 + t * .65), 0, Math.PI * 2); ctx.stroke();
         } else {
-          circle(ctx, e.x, e.y, 20 + t * (e.type === 'nest-destroyed' ? 150 : 70)); ctx.stroke();
+          ctx.beginPath(); ctx.arc(e.x, e.y, 20 + t * (e.type === 'nest-destroyed' ? 150 : 70), 0, Math.PI * 2); ctx.stroke();
         }
         ctx.globalAlpha = 1;
       }
@@ -492,7 +997,14 @@
       ctx.fillStyle = 'rgba(15,10,20,.85)'; rr(ctx, x - w / 2 - 2, y - 2, w + 4, h + 4, h / 2 + 2); ctx.fill();
       ctx.fillStyle = '#332839'; rr(ctx, x - w / 2, y, w, h, h / 2); ctx.fill();
       if (ratio > 0) { ctx.fillStyle = color; rr(ctx, x - w / 2, y, Math.max(h, w * ratio), h, h / 2); ctx.fill(); }
-      if (text) { ctx.font = `900 10px ${FONT}`; textAlignCenter(ctx, x, y - 5, text, '#fff4e3'); }
+      if (text) this.label(ctx, text, x, y - 5, '#fff4e3', 10);
+    }
+
+    label(ctx, text, x, y, color, size, stroke) {
+      ctx.save(); ctx.font = `900 ${size || 11}px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      if (stroke !== false) { ctx.strokeStyle = 'rgba(30,20,31,.92)'; ctx.lineWidth = 3.5; ctx.lineJoin = 'round'; ctx.strokeText(text, x, y); }
+      ctx.fillStyle = color || '#fff5e6'; ctx.fillText(text, x, y);
+      ctx.restore();
     }
 
     drawSelectionBox(ctx) {
@@ -505,46 +1017,87 @@
     }
 
     drawEdgeHints(ctx) {
-      // 屏幕边缘的巢遇袭提示，帮助玩家在看其他路时回防。
       const nest = this.state.nests[0];
-      if (!nest.alive) return;
+      if (!nest || !nest.alive) return;
       const s = this.worldToScreen(nest.x, nest.y);
-      if (s.x > 20 && s.x < W - 20 && s.y > 100 && s.y < H - 210) return;
-      const x = clamp(s.x, 22, W - 22), y = clamp(s.y, 110, H - 220);
+      const top = 100, bottom = this.H - Math.min(220, this.H * .28);
+      if (s.x > 20 && s.x < this.W - 20 && s.y > top && s.y < bottom) return;
+      const x = clamp(s.x, 22, this.W - 22), y = clamp(s.y, top, Math.max(top + 1, bottom));
       ctx.save(); ctx.translate(x, y); ctx.fillStyle = '#ff827c'; ctx.strokeStyle = '#351b25'; ctx.lineWidth = 3;
       ctx.beginPath(); ctx.moveTo(0, -12); ctx.lineTo(11, 8); ctx.lineTo(-11, 8); ctx.closePath(); ctx.fill(); ctx.stroke();
       ctx.fillStyle = '#fff'; ctx.font = `1000 12px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText('!', 0, 5); ctx.restore();
     }
 
-    drawMinimap(canvas) {
-      if (!this.state || !canvas) return;
-      const ctx = canvas.getContext('2d'); const w = canvas.width, h = canvas.height;
-      const sx = w / C.world.width, sy = h / C.world.height;
-      ctx.clearRect(0, 0, w, h); ctx.fillStyle = '#211728'; ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = '#6a5263'; ctx.lineWidth = 10; ctx.lineCap = 'round';
-      for (const road of this.state.map.roads) { ctx.beginPath(); road.forEach((p, i) => i ? ctx.lineTo(p.x * sx, p.y * sy) : ctx.moveTo(p.x * sx, p.y * sy)); ctx.stroke(); }
-      for (const n of this.state.map.resources) {
-        ctx.fillStyle = n.owner >= 0 ? this.state.players[n.owner].color : '#8f806e';
-        circle(ctx, n.x * sx, n.y * sy, n.kind === 'rich' ? 5 : 3.5); ctx.fill();
+    drawMinimap(canvasOrCtx, widthArg, heightArg) {
+      if (!this.state || !canvasOrCtx) return;
+      const isContext = typeof canvasOrCtx.getContext !== 'function';
+      const ctx = isContext ? canvasOrCtx : canvasOrCtx.getContext('2d');
+      const w = widthArg || (isContext ? canvasOrCtx.canvas.width : canvasOrCtx.width);
+      const h = heightArg || (isContext ? canvasOrCtx.canvas.height : canvasOrCtx.height);
+      const sx = w / WORLD_W, sy = h / WORLD_H;
+      const map = this.state.map;
+      ctx.clearRect(0, 0, w, h);
+      const bg = ctx.createLinearGradient(0, 0, 0, h); bg.addColorStop(0, '#17111e'); bg.addColorStop(1, '#251a2a');
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+
+      // regions / corridors 的真实有机轮廓。
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      ctx.fillStyle = '#493642'; ctx.strokeStyle = '#735866'; ctx.lineWidth = Math.max(2, 8 * sx);
+      for (const r of map.regions || []) {
+        ctx.beginPath();
+        const poly = r.polygon || [];
+        if (!poly.length) continue;
+        ctx.moveTo(poly[0].x * sx, poly[0].y * sy);
+        for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x * sx, poly[i].y * sy);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
       }
-      for (const n of this.state.nests) {
+      ctx.strokeStyle = '#5d464b';
+      for (const road of map.corridors || []) {
+        const pts = road.points || [];
+        if (pts.length < 2) continue;
+        ctx.beginPath(); ctx.moveTo(pts[0].x * sx, pts[0].y * sy);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x * sx, pts[i].y * sy);
+        ctx.lineWidth = Math.max(1.5, (road.width || 140) * sx * .72); ctx.stroke();
+      }
+
+      for (const gate of map.gates || []) {
+        ctx.save(); ctx.translate(gate.x * sx, gate.y * sy); ctx.rotate(gate.angle || 0);
+        ctx.fillStyle = gate.open ? '#76e8c7' : '#d3a35f';
+        ctx.fillRect(-4 * sx, -7 * sy, 8 * sx, 14 * sy); ctx.restore();
+      }
+      for (const pad of map.buildPads || []) {
+        ctx.fillStyle = pad.buildingId ? '#c19a6b' : '#8d7b83';
+        ctx.strokeStyle = '#1b1320'; ctx.lineWidth = 1;
+        circle(ctx, pad.x * sx, pad.y * sy, 2.2); ctx.fill(); ctx.stroke();
+      }
+      for (const n of map.resources || []) {
+        const color = n.owner >= 0 ? playerColor(this.state, n.owner) : '#a6977f';
+        ctx.fillStyle = color;
+        if (n.richness === 'rich') {
+          ctx.save(); ctx.translate(n.x * sx, n.y * sy); ctx.rotate(Math.PI / 4); ctx.fillRect(-3, -3, 6, 6); ctx.restore();
+        } else { circle(ctx, n.x * sx, n.y * sy, 2.6); ctx.fill(); }
+      }
+      for (const b of this.state.buildings || []) {
+        if (!b.alive) continue;
+        ctx.fillStyle = playerColor(this.state, b.playerId);
+        ctx.fillRect(b.x * sx - 2.5, b.y * sy - 2.5, 5, 5);
+      }
+      for (const n of this.state.nests || []) {
         if (!n.alive) continue;
-        ctx.fillStyle = this.state.players[n.playerId].color; ctx.strokeStyle = '#1c1420'; ctx.lineWidth = 3;
-        roundRectCenter(ctx, n.x * sx, n.y * sy, 15, 15, 4); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = playerColor(this.state, n.playerId); ctx.strokeStyle = '#1c1420'; ctx.lineWidth = 2;
+        roundRectCenter(ctx, n.x * sx, n.y * sy, n.tier >= 3 ? 13 : 11, n.tier >= 3 ? 13 : 11, 3); ctx.fill(); ctx.stroke();
       }
       for (const u of this.state.units) {
         if (!u.alive) continue;
-        ctx.fillStyle = this.state.players[u.playerId].color; ctx.fillRect(u.x * sx - 1, u.y * sy - 1, 2.4, 2.4);
+        ctx.fillStyle = playerColor(this.state, u.playerId);
+        ctx.fillRect(u.x * sx - .8, u.y * sy - .8, 1.8, 1.8);
       }
       const v = this.viewWorld();
-      ctx.strokeStyle = '#e9fff7'; ctx.lineWidth = 2; ctx.strokeRect(v.left * sx, v.top * sy, v.w * sx, v.h * sy);
+      ctx.strokeStyle = '#e9fff7'; ctx.lineWidth = 1.6;
+      ctx.strokeRect(v.left * sx, v.top * sy, v.w * sx, v.h * sy);
     }
   }
 
-  function textAlignCenter(ctx, x, y, text, color) {
-    ctx.font = `900 10px ${FONT}`; ctx.textAlign = 'center'; ctx.strokeStyle = '#241a25'; ctx.lineWidth = 3;
-    ctx.strokeText(text, x, y); ctx.fillStyle = color; ctx.fillText(text, x, y);
-  }
   function roundRectCenter(ctx, x, y, w, h, r) { rr(ctx, x - w / 2, y - h / 2, w, h, r); }
 
   return Renderer;

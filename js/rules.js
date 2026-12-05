@@ -6,8 +6,28 @@
   'use strict';
 
   const UNIT_TYPES = Object.keys(C.units);
-  const TEAM_OF = [0, 0, 0, 1, 1, 1];
+  const TEAM_OF = C.players.map(p => p.team);
   const WORLD = C.world;
+
+  function rosterFor(playerId) {
+    const faction = C.factions[playerId];
+    return faction ? faction.roster : [];
+  }
+
+  function rosterEntry(playerId, type) {
+    return rosterFor(playerId).find(r => r.type === type) || null;
+  }
+
+  function levelDef(tier, small) {
+    return C.match.levels[Math.max(0, Math.min(2, (tier || 1) - 1))];
+  }
+
+  function sourceOf(state, sourceId) {
+    if (!sourceId || sourceId.indexOf('nest:') === 0) return state.nests[Number((sourceId || 'nest:0').split(':')[1])] || null;
+    if (sourceId.indexOf('building:') === 0) return state.buildings.find(b => b.id === sourceId) || null;
+    if (sourceId.indexOf('small:') === 0) return state.buildings.find(b => b.padId === Number(sourceId.split(':')[1])) || null;
+    return null;
+  }
 
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function dist2(a, b) { const dx = a.x - b.x, dy = a.y - b.y; return dx * dx + dy * dy; }
@@ -29,11 +49,11 @@
     const map = options.map || M.createMap();
     const rand = rngFactory(options.seed == null ? 20261205 : options.seed);
     const state = {
-      version: 1, seed: options.seed || 20261205, rand, time: 0, status: 'playing',
+      version: 1, seed: options.seed || 20261205, rand, time: 0, status: 'playing', ended: false,
       winnerTeam: -1, endReason: '', frenzy: false, map,
       nextUnitId: 1, nextProjectileId: 1, nextEffectId: 1,
-      players: [], nests: [], units: [], projectiles: [], effects: [],
-      stats: { kills: {}, nestsDestroyed: {}, buildingsDestroyed: {}, resourcesCaptured: {}, damage: {}, trained: {} },
+      players: [], nests: [], buildings: [], units: [], projectiles: [], effects: [],
+      stats: { kills: {}, nestsDestroyed: {}, buildingsDestroyed: {}, gatesOpened: {}, resourcesCaptured: {}, damage: {}, trained: {} },
       events: [], frame: 0, commandSeq: 0
     };
 
@@ -42,28 +62,27 @@
         id: i, name: p.name, short: p.short, team: TEAM_OF[i], ai: !!p.ai,
         color: p.color, badge: p.badge, alive: true,
         honey: C.match.startHoney, pop: 0, popCap: C.match.initialPopCap,
-        nestUpgrade: false, upgradeRemaining: 0,
-        trainQueue: [], thinkTimer: rand() * 0.5, decisionTimer: rand() * 2,
+        thinkTimer: rand() * 0.5, decisionTimer: rand() * 2,
         lastSignal: '', signalTime: -99
       });
       state.nests.push({
         id: 'nest:' + i, kind: 'nest', playerId: i, x: p.x, y: p.y,
-        radius: 52, hp: C.match.nestHp, maxHp: C.match.nestHp,
+        radius: 58, hp: C.match.levels[0].nestHp, maxHp: C.match.levels[0].nestHp,
+        tier: 1, upgradeRemaining: 0, upgradingTo: 0, queue: [],
         alive: true, cooldown: 0, hitFlash: 0
       });
       state.stats.kills[i] = 0;
       state.stats.nestsDestroyed[i] = 0;
       state.stats.resourcesCaptured[i] = 0;
+      state.stats.gatesOpened[i] = 0;
       state.stats.damage[i] = 0;
       state.stats.trained[i] = 0;
-      for (let n = 0; n < C.match.startingPop; n++) spawnUnit(state, i, n === 0 ? 'major' : (n % 4 === 0 ? 'archer' : 'soldier'), true);
+      const initialType = rosterFor(i)[0].type;
+      for (let n = 0; n < C.match.startingPop; n++) spawnUnit(state, i, initialType, true);
     });
 
-    map.resources.forEach(node => {
-      node.capture = null;
-      node.building = null;
-      node.firstBonus = !node.home;
-    });
+    map.resources.forEach(node => { node.capture = null; });
+    map.buildPads.forEach(pad => { pad.buildingId = null; });
     return state;
   }
 
@@ -71,13 +90,14 @@
   function nestOf(state, playerId) { return state.nests[playerId]; }
   function unitOf(state, id) { return state.units.find(u => u.id === id && u.alive); }
 
-  function spawnUnit(state, playerId, type, initial, popAlreadyReserved) {
+  function spawnUnit(state, playerId, type, initial, popAlreadyReserved, source, forcePrototype) {
     const p = state.players[playerId];
     const def = C.units[type];
-    if (!p || !p.alive || !def) return null;
-    const nest = state.nests[playerId];
+    // forcePrototype 仅供战斗测试生成其他势力的原型单位；玩家训练走 train() 的 roster 校验。
+    if (!p || !p.alive || !def || (!forcePrototype && !rosterEntry(playerId, type))) return null;
+    const nest = source || state.nests[playerId];
     const angle = state.rand() * Math.PI * 2;
-    const ring = initial ? 75 + state.rand() * 60 : 62 + state.rand() * 24;
+    const ring = initial ? 78 + state.rand() * 68 : (nest.kind === 'nest' ? 70 : 40) + state.rand() * 26;
     const u = {
       id: 'unit:' + (state.nextUnitId++), kind: 'unit', playerId, type,
       x: clamp(nest.x + Math.cos(angle) * ring, 30, WORLD.width - 30),
@@ -93,12 +113,13 @@
     state.units.push(u);
     if (!popAlreadyReserved) p.pop += def.pop;
     state.stats.trained[playerId]++;
-    if (!initial) emit(state, 'train', { playerId, type, x: u.x, y: u.y });
+    if (!initial) emit(state, 'train', { playerId, type, sourceId: source && source.id, x: u.x, y: u.y });
     return u;
   }
 
   function emit(state, type, data) {
-    state.events.push(Object.assign({ type, time: state.time }, data || {}));
+    // data.type 可能是兵种/投射物类型，不能覆盖事件自身的事件名。
+    state.events.push(Object.assign({ time: state.time }, data || {}, { type }));
     if (state.events.length > 240) state.events.splice(0, state.events.length - 240);
   }
 
@@ -108,12 +129,39 @@
       const players = state.players.filter(p => p.team === team);
       if (players.every(p => !p.alive)) {
         state.status = 'won';
+        state.ended = true;
         state.winnerTeam = 1 - team;
         state.endReason = 'team-nests-destroyed';
         emit(state, 'match-end', { winnerTeam: state.winnerTeam, loserTeam: team });
         break;
       }
     }
+    if (state.status === 'playing' && state.time >= C.match.maxSeconds) {
+      const scoreTeam = team => {
+        const players = state.players.filter(p => p.team === team);
+        const nests = state.nests.filter(n => n.alive && players.some(p => p.id === n.playerId)).length;
+        const honey = state.map.resources.filter(n => n.owner >= 0 && state.players[n.owner].team === team).length;
+        const army = state.units.filter(u => u.alive && state.players[u.playerId].team === team)
+          .reduce((sum, u) => sum + (C.units[u.type].role === 'heavy' ? 3 : C.units[u.type].role === 'ranged' ? 2 : 1), 0);
+        return nests * 100 + honey * 8 + army;
+      };
+      const s0 = scoreTeam(0), s1 = scoreTeam(1);
+      state.status = 'won';
+      state.ended = true;
+      state.winnerTeam = s0 === s1 ? -1 : s0 > s1 ? 0 : 1;
+      state.endReason = 'time-decision';
+      emit(state, 'match-end', { winnerTeam: state.winnerTeam, reason: 'time-decision', scores: [s0, s1] });
+    }
+  }
+
+  function refundQueuePopulation(state, source) {
+    if (!source || !Array.isArray(source.queue)) return;
+    const p = state.players[source.playerId];
+    if (p) {
+      const reserved = source.queue.reduce((sum, q) => sum + (C.units[q.type] ? C.units[q.type].pop : 0), 0);
+      p.pop = Math.max(0, p.pop - reserved);
+    }
+    source.queue.length = 0;
   }
 
   function damageTarget(state, target, amount, sourcePlayerId, options) {
@@ -138,35 +186,39 @@
         const p = state.players[target.playerId];
         target.alive = false;
         p.alive = false;
-        p.trainQueue.length = 0;
+        refundQueuePopulation(state, target);
         if (sourcePlayerId != null) state.stats.nestsDestroyed[sourcePlayerId] = (state.stats.nestsDestroyed[sourcePlayerId] || 0) + 1;
         state.map.resources.forEach(node => {
-          if (node.owner === target.playerId) {
-            node.owner = -1; node.capture = null;
-            if (node.building && sourcePlayerId != null) state.stats.buildingsDestroyed[sourcePlayerId] = (state.stats.buildingsDestroyed[sourcePlayerId] || 0) + 1;
-            destroyBuilding(state, node, true);
-          }
+          if (node.owner === target.playerId) { node.owner = -1; node.capture = null; }
+        });
+        state.buildings.forEach(b => {
+          if (b.alive && b.playerId === target.playerId) damageTarget(state, b, b.maxHp * 10, sourcePlayerId, { silent: true });
         });
         state.units.forEach(u => { if (u.alive && u.playerId === target.playerId) { u.order = { type: 'idle', x: u.x, y: u.y, targetId: null }; } });
         emit(state, 'nest-destroyed', { x: target.x, y: target.y, playerId: target.playerId, sourcePlayerId });
         finishIfNeeded(state);
       } else if (target.kind === 'building') {
-        const node = target.node;
+        const b = target;
+        refundQueuePopulation(state, b);
+        b.pad.buildingId = null;
         if (sourcePlayerId != null) state.stats.buildingsDestroyed[sourcePlayerId] = (state.stats.buildingsDestroyed[sourcePlayerId] || 0) + 1;
-        emit(state, 'tower-destroyed', { x: node.x, y: node.y, playerId: node.owner, sourcePlayerId });
-        node.building = null;
+        emit(state, 'building-destroyed', { x: b.x, y: b.y, playerId: b.playerId, sourcePlayerId });
       }
     }
     return actual;
   }
 
-  function destroyBuilding(state, node, silent) {
-    if (node.building && !silent) emit(state, 'building-destroyed', { x: node.x, y: node.y });
-    node.building = null;
+  function targetRef(target) {
+    if (!target) return null;
+    if (target.entity === 'resource' || target.kind === 'resource') return 'resource:' + target.id;
+    if (target.entity === 'pad' || target.kind === 'pad') return 'pad:' + target.id;
+    if (target.entity === 'gate' || target.kind === 'gate') return 'gate:' + target.id;
+    return String(target.id);
   }
 
   function getTarget(state, id) {
-    if (!id) return null;
+    if (id == null || id === '') return null;
+    id = String(id);
     if (id.indexOf('unit:') === 0) {
       const u = state.units.find(x => x.id === id);
       return u && u.alive ? u : null;
@@ -175,12 +227,14 @@
       const n = state.nests[Number(id.split(':')[1])];
       return n && n.alive ? n : null;
     }
-    if (id.indexOf('tower:') === 0) {
-      const node = state.map.resources[Number(id.split(':')[1])];
-      const building = node && node.building && node.building.alive ? node.building : null;
-      if (building && building.playerId == null) building.playerId = node.owner;
-      return building;
+    if (id.indexOf('building:') === 0) return state.buildings.find(b => b.id === id && b.alive) || null;
+    if (id.indexOf('small:') === 0) {
+      const b = state.buildings.find(x => x.padId === Number(id.split(':')[1]) && x.alive);
+      return b || null;
     }
+    if (id.indexOf('resource:') === 0) return state.map.resources[Number(id.split(':')[1])] || null;
+    if (id.indexOf('pad:') === 0) return state.map.buildPads[Number(id.split(':')[1])] || null;
+    if (id.indexOf('gate:') === 0) return state.map.gates.find(g => g.id === id.slice(5)) || null;
     return null;
   }
 
@@ -189,61 +243,88 @@
     return state.status === 'playing' && p && p.alive;
   }
 
-  function train(state, playerId, type) {
+  function train(state, playerId, type, sourceId) {
     if (!canControl(state, playerId)) return { ok: false, reason: '已淘汰或对局结束' };
-    const p = state.players[playerId], def = C.units[type];
-    if (!def) return { ok: false, reason: '未知兵种' };
-    if (p.trainQueue.length >= 5) return { ok: false, reason: '训练队列已满' };
-    if (p.pop + def.pop > p.popCap) return { ok: false, reason: '人口不足，请升级蚁巢' };
+    const p = state.players[playerId], def = C.units[type], entry = rosterEntry(playerId, type);
+    const source = sourceOf(state, sourceId || 'nest:' + playerId);
+    if (!def || !entry) return { ok: false, reason: '本势力不能训练这种蚂蚁' };
+    if (!source || !source.alive || source.playerId !== playerId) return { ok: false, reason: '请选择自己的蚁巢' };
+    if (source.kind === 'building' && !source.complete) return { ok: false, reason: '小蚁巢还在建造' };
+    if (source.upgradeRemaining > 0) return { ok: false, reason: '蚁巢升级完成后才能调兵' };
+    if (entry.tier > source.tier) return { ok: false, reason: `需要 ${entry.tier} 级蚁巢` };
+    const totalQueued = state.nests.filter(n => n.playerId === playerId).reduce((s, n) => s + n.queue.length, 0) +
+      state.buildings.filter(b => b.alive && b.playerId === playerId).reduce((s, b) => s + b.queue.length, 0);
+    if (source.queue.length >= 5 || totalQueued >= C.match.maxQueuePerPlayer) return { ok: false, reason: '队列已满' };
+    if (p.pop + def.pop > p.popCap) return { ok: false, reason: '人口已达上限' };
     if (p.honey + 1e-6 < def.cost) return { ok: false, reason: '蜜露不足' };
     p.honey -= def.cost;
     p.pop += def.pop;
-    p.trainQueue.push({ type, remaining: def.train, total: def.train });
-    emit(state, 'queue', { playerId, type });
-    return { ok: true };
+    const q = { type, remaining: def.train, total: def.train, sourceId: source.id };
+    source.queue.push(q);
+    emit(state, 'queue', { playerId, type, sourceId: source.id });
+    return { ok: true, sourceId: source.id };
   }
 
-  function buildAt(state, playerId, nodeId, type) {
+  function buildAt(state, playerId, padId) {
     if (!canControl(state, playerId)) return { ok: false, reason: '已淘汰或对局结束' };
-    const p = state.players[playerId], node = state.map.resources[nodeId];
-    if (!node || node.owner !== playerId) return { ok: false, reason: '只能在自己的资源点建造' };
-    if (node.building) return { ok: false, reason: '该点已有建筑' };
-    const def = C.build[type];
-    if (!def) return { ok: false, reason: '未知建筑' };
-    if (p.honey + 1e-6 < def.cost) return { ok: false, reason: '蜜露不足' };
-    p.honey -= def.cost;
-    const hp = type === 'tower' ? C.match.towerHp : 260;
-    node.building = {
-      id: 'tower:' + nodeId, kind: 'building', node, buildingType: type, type, playerId,
-      x: node.x + 30, y: node.y - 18, hp, maxHp: hp, alive: true,
-      complete: false, remaining: C.match.buildTime, cooldown: 0, tier: 0, hitFlash: 0
+    const p = state.players[playerId], pad = state.map.buildPads[padId];
+    if (!pad) return { ok: false, reason: '没有这个建塔基座' };
+    if (pad.buildingId) {
+      const existing = state.buildings.find(b => b.id === pad.buildingId && b.alive);
+      if (existing) return { ok: false, reason: '基座上已有小蚁巢' };
+      pad.buildingId = null;
+    }
+    if (pad.home >= 0 && pad.home !== playerId) return { ok: false, reason: '这是其他势力的基座' };
+    if (pad.home < 0) {
+      const ownNearby = state.units.some(u => u.alive && u.playerId === playerId && Math.hypot(u.x - pad.x, u.y - pad.y) < 145);
+      if (!ownNearby) return { ok: false, reason: '先派兵到基座，再建造小蚁巢' };
+    }
+    if (p.honey + 1e-6 < C.match.smallNestCost) return { ok: false, reason: '蜜露不足' };
+    p.honey -= C.match.smallNestCost;
+    const hp = C.match.levels[0].smallHp;
+    const b = {
+      id: 'building:' + padId + ':' + state.nextUnitId++, kind: 'building', padId, pad,
+      buildingType: 'smallNest', playerId, x: pad.x, y: pad.y, radius: 38,
+      hp, maxHp: hp, tier: 1, alive: true, complete: false,
+      remaining: C.match.smallNestBuildTime, upgradeRemaining: 0, upgradingTo: 0,
+      queue: [], cooldown: 0, hitFlash: 0
     };
-    emit(state, 'build-start', { playerId, nodeId, type });
-    return { ok: true };
+    state.buildings.push(b);
+    pad.buildingId = b.id;
+    emit(state, 'build-start', { playerId, padId, buildingType: 'smallNest' });
+    return { ok: true, id: b.id };
   }
 
-  function upgradeTower(state, playerId, nodeId) {
-    if (!canControl(state, playerId)) return { ok: false, reason: '已淘汰或对局结束' };
-    const p = state.players[playerId], node = state.map.resources[nodeId], b = node && node.building;
-    if (!b || b.type !== 'tower' || node.owner !== playerId || !b.complete) return { ok: false, reason: '没有可升级的哨塔' };
-    if (b.tier >= 1) return { ok: false, reason: '哨塔已满级' };
-    if (p.honey < C.match.towerUpgradeCost) return { ok: false, reason: '蜜露不足' };
-    p.honey -= C.match.towerUpgradeCost;
-    p.popCap += 0; // 保持升级费用与效果集中在建筑上。
-    b.tier = 1; b.maxHp = C.match.towerUpgradeHp; b.hp = b.maxHp;
-    emit(state, 'tower-upgrade', { playerId, nodeId });
-    return { ok: true };
-  }
-
-  function upgradeNest(state, playerId) {
+  function upgradeNest(state, playerId, sourceId) {
     if (!canControl(state, playerId)) return { ok: false, reason: '已淘汰或对局结束' };
     const p = state.players[playerId];
-    if (p.nestUpgrade) return { ok: false, reason: '蚁巢已经升级' };
-    if (p.upgradeRemaining > 0) return { ok: false, reason: '升级正在进行' };
-    if (p.honey < C.match.nestUpgradeCost) return { ok: false, reason: '蜜露不足' };
-    p.honey -= C.match.nestUpgradeCost;
-    p.upgradeRemaining = C.match.nestUpgradeTime;
-    emit(state, 'nest-upgrade-start', { playerId });
+    const n = sourceOf(state, sourceId || 'nest:' + playerId);
+    if (!n || !n.alive || n.playerId !== playerId) return { ok: false, reason: '没有可升级的蚁巢' };
+    if (n.kind === 'building' && !n.complete) return { ok: false, reason: '小蚁巢还没建好' };
+    if (n.tier >= 3) return { ok: false, reason: '蚁巢已满级' };
+    if (n.upgradeRemaining > 0) return { ok: false, reason: '升级正在进行' };
+    const next = levelDef(n.tier + 1, n.kind === 'building');
+    if (p.honey < next.upgradeCost) return { ok: false, reason: '蜜露不足' };
+    p.honey -= next.upgradeCost;
+    n.upgradingTo = n.tier + 1;
+    n.upgradeRemaining = next.upgradeTime;
+    emit(state, 'nest-upgrade-start', { playerId, sourceId: n.id, tier: n.tier + 1 });
+    return { ok: true };
+  }
+
+  function unlockGate(state, playerId, gateId) {
+    if (!canControl(state, playerId)) return { ok: false, reason: '已淘汰或对局结束' };
+    const gate = state.map.gates.find(g => g.id === gateId);
+    if (!gate) return { ok: false, reason: '没有这个出口' };
+    if (gate.open) return { ok: false, reason: '出口已经开放' };
+    const p = state.players[playerId];
+    if (p.honey + 1e-6 < gate.cost) return { ok: false, reason: '蜜露不足' };
+    p.honey -= gate.cost;
+    gate.open = true;
+    gate.openedBy = playerId;
+    state.map.invalidatePaths();
+    state.stats.gatesOpened[playerId] = (state.stats.gatesOpened[playerId] || 0) + 1;
+    emit(state, 'gate-opened', { playerId, gateId, x: gate.x, y: gate.y, cost: gate.cost });
     return { ok: true };
   }
 
@@ -260,9 +341,15 @@
     let target = order.targetId ? getTarget(state, order.targetId) : null;
     if (order.targetId && !target) return { ok: false, reason: '目标已不存在', accepted: 0 };
     if (target && order.type === 'attack') {
-      const targetPlayer = target.playerId != null ? state.players[target.playerId] : null;
-      if (!targetPlayer || targetPlayer.team === state.players[playerId].team || !target.alive) {
-        return { ok: false, reason: '只能攻击敌方目标', accepted: 0 };
+      if (target.entity === 'resource') {
+        if (target.owner == null || target.owner < 0 || state.players[target.owner].team === state.players[playerId].team) return { ok: false, reason: '这里没有敌方守军', accepted: 0 };
+      } else if (target.entity === 'gate' || target.entity === 'pad') {
+        return { ok: false, reason: '移动蚁群到此处即可', accepted: 0 };
+      } else {
+        const targetPlayer = target.playerId != null ? state.players[target.playerId] : null;
+        if (!targetPlayer || targetPlayer.team === state.players[playerId].team || !target.alive) {
+          return { ok: false, reason: '只能攻击敌方目标', accepted: 0 };
+        }
       }
     }
     if (target) { tx = target.x; ty = target.y; }
@@ -273,15 +360,16 @@
       const ox = (i % cols - (cols - 1) / 2) * spacing;
       const oy = (Math.floor(i / cols) - (Math.ceil(units.length / cols) - 1) / 2) * spacing;
       const gx = clamp(tx + ox, 25, WORLD.width - 25), gy = clamp(ty + oy, 25, WORLD.height - 25);
-      u.order = { type: order.type, x: gx, y: gy, targetId: target ? target.id : null };
-      u.targetId = target ? target.id : null;
-      u.path = state.map.findPath(u.x, u.y, gx, gy);
+      u.order = { type: order.type, x: gx, y: gy, targetId: targetRef(target) };
+      u.targetId = targetRef(target);
+      // 大量单位同时下令时不能同步执行上百次 A*；在后续帧错峰计算。
+      u.path = null;
       u.pathIndex = 0;
-      u.repath = 0.2 + (i % 8) * 0.04;
+      u.repath = (i % 12) * 0.035;
       u.stuckTime = 0;
     });
     state.commandSeq++;
-    emit(state, 'command', { playerId, type: order.type, x: tx, y: ty, targetId: target ? target.id : null, count: units.length });
+    emit(state, 'command', { playerId, type: order.type, x: tx, y: ty, targetId: targetRef(target), count: units.length });
     return { ok: true, accepted: units.length, x: tx, y: ty };
   }
 
@@ -327,11 +415,9 @@
       if (!n.alive || n.playerId === u.playerId || state.players[n.playerId].team === state.players[u.playerId].team) continue;
       const d = dist2(u, n); if (d < sd) { sd = d; structure = n; }
     }
-    state.map.resources.forEach(node => {
-      const b = node.building;
-      if (!b || !b.alive || node.owner < 0 || state.players[node.owner].team === state.players[u.playerId].team) return;
-      if (b.playerId == null) b.playerId = node.owner;
-      const d = (u.x - b.x) ** 2 + (u.y - b.y) ** 2; if (d < sd) { sd = d; structure = b; }
+    state.buildings.forEach(b => {
+      if (!b.alive || state.players[b.playerId].team === state.players[u.playerId].team) return;
+      const d = dist2(u, b); if (d < sd) { sd = d; structure = b; }
     });
     return structure;
   }
@@ -340,8 +426,7 @@
     if (!u.path || u.pathIndex >= u.path.length) return false;
     let p = u.path[u.pathIndex];
     let dx = p.x - u.x, dy = p.y - u.y, d = Math.hypot(dx, dy);
-    const speedMultiplier = state.players[u.playerId].nestUpgrade ? C.match.nestUpgradeSpeedMultiplier : 1;
-    const step = u.speed * speedMultiplier * dt;
+    const step = u.speed * dt;
     if (d <= Math.max(10, step + 4)) {
       u.pathIndex++;
       if (u.pathIndex >= u.path.length) return true;
@@ -422,9 +507,8 @@
       const d = Math.hypot(e.x - x, e.y - y);
       if (d <= radius) damageTarget(state, e, damage * (1 - 0.35 * d / radius), playerId);
     });
-    state.map.resources.forEach(node => {
-      const b = node.building;
-      if (!b || !b.alive || !b.complete || node.owner < 0 || state.players[node.owner].team === state.players[playerId].team) return;
+    state.buildings.forEach(b => {
+      if (!b.alive || !b.complete || state.players[b.playerId].team === state.players[playerId].team) return;
       if (Math.hypot(b.x - x, b.y - y) <= radius + 20) damageTarget(state, b, damage, playerId, { buildingBonus: 1.2 });
     });
   }
@@ -447,55 +531,67 @@
     if (state.frame % 30 === 0) state.projectiles = state.projectiles.filter(p => p.alive);
   }
 
+  function upgradeAndProduce(state, source, dt) {
+    if (!source.alive) return;
+    if (source.upgradeRemaining > 0) {
+      source.upgradeRemaining -= dt;
+      if (source.upgradeRemaining <= 0) {
+        source.upgradeRemaining = 0;
+        source.tier = source.upgradingTo || source.tier + 1;
+        source.upgradingTo = 0;
+        const def = levelDef(source.tier, source.kind === 'building');
+        source.maxHp = source.kind === 'building' ? def.smallHp : def.nestHp;
+        source.hp = source.maxHp; // 升级完成：提高上限并立即回满生命。
+        emit(state, 'nest-upgraded', { playerId: source.playerId, sourceId: source.id, tier: source.tier });
+      }
+    }
+    const q = source.queue[0];
+    if (q) {
+      q.remaining -= dt;
+      if (q.remaining <= 0) {
+        source.queue.shift();
+        spawnUnit(state, source.playerId, q.type, false, true, source);
+      }
+    }
+  }
+
   function updateProductionAndIncome(state, dt) {
     const frenzy = state.frenzy ? C.match.frenzyIncomeMultiplier : 1;
     for (const p of state.players) {
       if (!p.alive) continue;
       p.honey += C.match.baseIncomePerSecond * dt * frenzy;
       for (const node of state.map.resources) {
-        if (node.owner !== p.id) continue;
-        p.honey += C.match.resourceIncomePerSecond * dt * frenzy;
-        if (node.building && node.building.type === 'ranch' && node.building.complete) p.honey += C.match.ranchIncomePerSecond * dt * frenzy;
+        if (node.owner === p.id) p.honey += C.match.resourceIncomePerSecond * dt * frenzy;
       }
-      if (p.upgradeRemaining > 0) {
-        p.upgradeRemaining -= dt;
-        if (p.upgradeRemaining <= 0) {
-          p.upgradeRemaining = 0; p.nestUpgrade = true; p.popCap = C.match.upgradedPopCap;
-          emit(state, 'nest-upgraded', { playerId: p.id });
+    }
+    for (const n of state.nests) if (n.alive) upgradeAndProduce(state, n, dt);
+    for (const b of state.buildings) {
+      if (!b.alive) continue;
+      b.hitFlash = Math.max(0, b.hitFlash - dt);
+      if (!b.complete) {
+        b.remaining -= dt;
+        if (b.remaining <= 0) {
+          b.complete = true;
+          emit(state, 'build-complete', { padId: b.padId, sourceId: b.id, buildingType: b.buildingType, playerId: b.playerId });
         }
-      }
-      const q = p.trainQueue[0];
-      if (q) {
-        q.remaining -= dt;
-        if (q.remaining <= 0) {
-          p.trainQueue.shift();
-          spawnUnit(state, p.id, q.type, false, true);
-        }
-      }
+      } else upgradeAndProduce(state, b, dt);
     }
   }
 
   function updateBuildings(state, dt, spatial) {
-    for (const node of state.map.resources) {
-      const b = node.building;
-      if (!b || !b.alive) continue;
-      b.hitFlash = Math.max(0, b.hitFlash - dt);
-      if (!b.complete) {
-        b.remaining -= dt;
-        if (b.remaining <= 0) { b.complete = true; emit(state, 'build-complete', { nodeId: node.id, buildingType: b.type, playerId: node.owner }); }
-        continue;
-      }
-      if (b.type !== 'tower') continue;
+    // 小蚁巢是生产建筑，仅保留很弱的自卫酸液，不替代爆兵与前线操作。
+    for (const b of state.buildings) {
+      if (!b.alive || !b.complete || b.upgradeRemaining > 0) continue;
       b.cooldown = Math.max(0, b.cooldown - dt);
-      const range = C.match.towerRange + (b.tier ? 18 : 0);
+      const range = 145, damage = 12 + b.tier * 4;
       let best = null, bd = range * range;
       for (const u of neighbors(spatial, b.x, b.y, range)) {
-        if (!u.alive || u.playerId === node.owner || state.players[u.playerId].team === state.players[node.owner].team) continue;
+        if (!u.alive || state.players[u.playerId].team === state.players[b.playerId].team) continue;
         const d = dist2(b, u); if (d < bd) { bd = d; best = u; }
       }
       if (best && b.cooldown <= 0) {
-        b.cooldown = b.tier ? C.match.towerInterval * 0.82 : C.match.towerInterval;
-        state.projectiles.push({ id: 'proj:' + (state.nextProjectileId++), x: b.x, y: b.y, targetId: best.id, tx: best.x, ty: best.y, speed: 330, damage: b.tier ? C.match.towerUpgradeDamage : C.match.towerDamage, sourcePlayerId: node.owner, type: 'tower', splash: 0, buildingBonus: 1, alive: true });
+        b.cooldown = 1.5;
+        state.projectiles.push({ id: 'proj:' + (state.nextProjectileId++), x: b.x, y: b.y - 18, targetId: best.id, tx: best.x, ty: best.y, speed: 320, damage, sourcePlayerId: b.playerId, type: 'acid', splash: 0, buildingBonus: 1, alive: true });
       }
     }
     for (const n of state.nests) {
@@ -543,16 +639,7 @@
         const previous = node.owner;
         node.owner = claimant;
         node.capture = null;
-        if (previous !== claimant && node.building) {
-          state.stats.buildingsDestroyed[claimant] = (state.stats.buildingsDestroyed[claimant] || 0) + 1;
-        }
-        if (previous !== claimant) destroyBuilding(state, node, true);
         state.stats.resourcesCaptured[claimant]++;
-        if (node.firstBonus) {
-          node.firstBonus = false;
-          state.players[claimant].honey += C.match.firstCaptureBonus;
-          emit(state, 'resource-bonus', { playerId: claimant, nodeId: node.id, amount: C.match.firstCaptureBonus });
-        }
         emit(state, 'resource-captured', { playerId: claimant, nodeId: node.id, previous });
       }
     }
@@ -594,8 +681,21 @@
           continue;
         }
         if (u.repath <= 0) {
-          u.repath = 0.55 + (Number(u.id.split(':')[1]) % 7) * 0.045;
+          const repathId = Number(u.id.split(':')[1]) || 0;
+          u.repath = (u.path && u.path.length ? 0.9 : 1.6) + (repathId % 7) * 0.07;
           u.path = state.map.findPath(u.x, u.y, target.x, target.y);
+          u.pathIndex = 0;
+        }
+      } else if ((!u.path || u.pathIndex >= u.path.length) && u.repath <= 0) {
+        // 移动/占领命令同样错峰寻路；近距离直接走，避免所有单位挤在同一条 A* 上。
+        const od = Math.hypot(u.order.x - u.x, u.order.y - u.y);
+        if (od <= 34) {
+          u.path = [{ x: u.order.x, y: u.order.y }];
+          u.pathIndex = 0;
+        } else {
+          const repathId = Number(u.id.split(':')[1]) || 0;
+          u.repath = (u.path && u.path.length ? 1.1 : 1.8) + (repathId % 7) * 0.08;
+          u.path = state.map.findPath(u.x, u.y, u.order.x, u.order.y);
           u.pathIndex = 0;
         }
       }
@@ -606,7 +706,7 @@
       separate(state, u, spatial, dt);
       if (state.frame % 45 === 0) {
         const moved = Math.hypot(u.x - u.lastX, u.y - u.lastY);
-        if (moved < 0.4 && u.pathIndex < u.path.length) u.stuckTime += 1.5; else u.stuckTime = Math.max(0, u.stuckTime - 1);
+        if (moved < 0.4 && u.path && u.pathIndex < u.path.length) u.stuckTime += 1.5; else u.stuckTime = Math.max(0, u.stuckTime - 1);
         u.lastX = u.x; u.lastY = u.y;
         if (u.stuckTime > 4) { u.path = state.map.findPath(u.x + (state.rand() - 0.5) * 60, u.y + (state.rand() - 0.5) * 60, u.order.x, u.order.y); u.pathIndex = 0; u.stuckTime = 0; }
       }
@@ -616,8 +716,7 @@
   function tick(state, dt) {
     if (state.status !== 'playing') return state.events;
     dt = Math.min(dt || 1 / 30, 0.1);
-    const pendingEvents = state.events;
-    state.events = pendingEvents.length ? pendingEvents.slice() : [];
+    // 保留同一个事件队列，返回本步及上一步未取走的事件；不要复制后再覆盖。
     state.time += dt;
     state.frame++;
     if (!state.frenzy && state.time >= C.match.frenzyAt) {
@@ -638,18 +737,19 @@
 
   function snapshot(state, full) {
     return {
-      time: state.time, status: state.status, winnerTeam: state.winnerTeam, frenzy: state.frenzy,
+      time: state.time, status: state.status, ended: state.ended, winnerTeam: state.winnerTeam, endReason: state.endReason, frenzy: state.frenzy,
       players: state.players.map(p => ({
         id: p.id, name: p.name, team: p.team, ai: p.ai, alive: p.alive, honey: Math.floor(p.honey),
-        pop: p.pop, popCap: p.popCap, nestUpgrade: p.nestUpgrade, upgradeRemaining: p.upgradeRemaining,
-        queue: p.trainQueue.map(q => ({ type: q.type, remaining: q.remaining, total: q.total })),
+        pop: p.pop, popCap: p.popCap,
         lastSignal: p.lastSignal, signalTime: p.signalTime
       })),
-      nests: state.nests.map(n => ({ id: n.id, playerId: n.playerId, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive })),
+      nests: state.nests.map(n => ({ id: n.id, playerId: n.playerId, x: n.x, y: n.y, hp: n.hp, maxHp: n.maxHp, alive: n.alive, tier: n.tier, upgradeRemaining: n.upgradeRemaining, queue: n.queue.map(q => ({ type: q.type, remaining: q.remaining, total: q.total })) })),
+      buildings: state.buildings.map(b => ({ id: b.id, padId: b.padId, playerId: b.playerId, x: b.x, y: b.y, hp: b.hp, maxHp: b.maxHp, alive: b.alive, complete: b.complete, remaining: b.remaining, tier: b.tier, upgradeRemaining: b.upgradeRemaining, queue: b.queue.map(q => ({ type: q.type, remaining: q.remaining, total: q.total })) })),
+      pads: state.map.buildPads.map(p => ({ id: p.id, x: p.x, y: p.y, home: p.home, buildingId: p.buildingId })),
+      gates: state.map.gates.map(g => ({ id: g.id, x: g.x, y: g.y, cost: g.cost, open: g.open, openedBy: g.openedBy })),
       resources: state.map.resources.map(n => ({
-        id: n.id, x: n.x, y: n.y, kind: n.kind, owner: n.owner,
-        capture: n.capture ? { playerId: n.capture.playerId, progress: n.capture.progress } : null,
-        building: n.building ? { type: n.building.type, hp: n.building.hp, maxHp: n.building.maxHp, complete: n.building.complete, remaining: n.building.remaining, tier: n.building.tier } : null
+        id: n.id, x: n.x, y: n.y, entity: n.entity, richness: n.richness, owner: n.owner,
+        capture: n.capture ? { playerId: n.capture.playerId, progress: n.capture.progress } : null
       })),
       units: state.units.filter(u => u.alive || full).map(u => ({
         id: u.id, playerId: u.playerId, type: u.type, x: u.x, y: u.y, hp: u.hp, maxHp: u.maxHp,
@@ -673,9 +773,9 @@
   }
 
   return {
-    createState, tick, spawnUnit, train, buildAt, upgradeTower, upgradeNest,
-    issueCommand, allOwnIds, getTarget, damageTarget, destroyNestForTest,
-    snapshot, stateHash, canControl, distance, UNIT_TYPES, TEAM_OF,
-    C, M, clamp, getTarget
+    createState, tick, spawnUnit, train, buildAt, upgradeNest, unlockGate,
+    issueCommand, allOwnIds, getTarget, targetRef, sourceOf, rosterFor, rosterEntry, levelDef,
+    damageTarget, destroyNestForTest, snapshot, stateHash, canControl, distance,
+    UNIT_TYPES, TEAM_OF, C, M, clamp
   };
 });
