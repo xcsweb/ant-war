@@ -609,6 +609,7 @@
         if (!this.isVisible(pad.x, pad.y, 80)) continue;
         const linked = pad.buildingId && state.buildings.find(b => b.id === pad.buildingId && b.alive);
         if (linked) continue;
+        if (pad.frontierNest) { this.drawFrontierNest(ctx, pad.frontierNest); continue; }
         const own = pad.home >= 0 ? playerColor(state, pad.home) : '#b8a58d';
         ctx.save(); ctx.translate(pad.x, pad.y);
         ctx.fillStyle = 'rgba(10,7,14,.35)'; ellipse(ctx, 3, 14, 43, 23); ctx.fill();
@@ -631,33 +632,76 @@
       }
     }
 
+    drawFrontierNest(ctx, h) {
+      const state = this.state;
+      const owner = h.owner >= 0 ? state.players[h.owner] : null;
+      const color = owner ? owner.color : '#b8a58d';
+      ctx.save(); ctx.translate(h.x, h.y);
+      ctx.fillStyle = 'rgba(10,7,14,.38)'; ellipse(ctx, 3, 15, 47, 25); ctx.fill();
+      const glow = ctx.createRadialGradient(0, 0, 5, 0, 0, 58);
+      glow.addColorStop(0, hexA(color, .16)); glow.addColorStop(1, hexA(color, 0));
+      ctx.fillStyle = glow; circle(ctx, 0, 0, 58); ctx.fill();
+      ctx.strokeStyle = hexA(color, h.capture ? .95 : .6); ctx.lineWidth = 3;
+      if (!owner) ctx.setLineDash([7, 7]);
+      ellipse(ctx, 0, 6, 43, 27); ctx.stroke(); ctx.setLineDash([]);
+      if (owner) { ctx.fillStyle = hexA(color, .1); ellipse(ctx, 0, 6, 43, 27); ctx.fill(); }
+      ctx.fillStyle = '#594438'; ctx.strokeStyle = '#241a22'; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(-30, 9); ctx.quadraticCurveTo(-34, -23, 0, -28); ctx.quadraticCurveTo(34, -23, 30, 9); ctx.quadraticCurveTo(0, 24, -30, 9); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#241820'; ellipse(ctx, 0, 7, 13, 10); ctx.fill();
+      ctx.strokeStyle = hexA(color, .8); ctx.lineWidth = 2; ctx.stroke();
+      for (const x of [-19, 19]) { ctx.fillStyle = hexA(color, .5); circle(ctx, x, -8, 4); ctx.fill(); }
+      if (owner) { ctx.fillStyle = color; circle(ctx, -36, -22, 6); ctx.fill(); ctx.strokeStyle = '#241923'; ctx.lineWidth = 2; ctx.stroke(); }
+      if (h.capture) {
+        const claimant = playerColor(state, h.capture.playerId, '#ffd45c');
+        this.worldBar(ctx, 0, -48, 68, h.capture.progress / C.match.hiveCaptureSeconds, claimant, 6);
+        this.label(ctx, '占领中', 0, -56, '#fff4df', 10);
+      } else {
+        this.label(ctx, owner ? `${owner.short}·小巢 ${h.tier}级` : '中立小巢 · 占领升级', 0, 43, owner ? '#fff2dc' : '#d8c49d', 10.5);
+        if (h.queue.length) this.label(ctx, `生产 ${h.queue.length}`, 0, -43, color, 9);
+      }
+      if (h.upgradeRemaining > 0) this.worldBar(ctx, 0, -48, 68, 1 - h.upgradeRemaining / 6, '#e6c184', 5);
+      ctx.restore();
+    }
+
     drawGates(ctx, view) {
       const state = this.state;
-      // 与 map.barrierBlocks 同源：横向岩墙只在真正开门的位置留出缺口。
+      // 与 map.barrierBlocks 同源：沿墙方向计算门洞区间，支持外墙和斜向队友墙。
       for (const wall of state.map.barriers || []) {
-        if (!this.isVisible((wall.x1 + wall.x2) / 2, wall.y, 700)) continue;
+        if (!this.isVisible((wall.x1 + wall.x2) / 2, (wall.y1 + wall.y2) / 2, 700)) continue;
+        const geom = state.map.wallGeometry(wall);
         const wallGates = (state.map.gates || []).filter(g => g.wall === wall.id);
         ctx.save(); ctx.lineCap = 'round';
-        let cursor = wall.x1;
-        const intervals = wallGates.sort((a, b) => a.x - b.x).map(g => ({ a: g.x - g.halfWidth, b: g.x + g.halfWidth, open: g.open }));
+        const intervals = wallGates.map(g => {
+          const center = g.along == null ? state.map.projectOnWall(wall, g.x, g.y).along : g.along;
+          return { a: center - g.halfWidth, b: center + g.halfWidth, open: g.open };
+        }).sort((a, b) => a.a - b.a);
+        let cursor = 0;
         const segments = [];
+        const point = along => ({ x: wall.x1 + geom.ux * along, y: wall.y1 + geom.uy * along });
         for (const hole of intervals) {
-          if (hole.a > cursor) segments.push([cursor, hole.a]);
-          if (hole.open) segments.push([hole.a, hole.b]);
+          if (hole.a > cursor) segments.push([cursor, Math.max(cursor, hole.a)]);
+          // 开放区间是缺口，不能再作为实体墙段绘制。
           cursor = Math.max(cursor, hole.b);
         }
-        if (cursor < wall.x2) segments.push([cursor, wall.x2]);
-        for (const [x1, x2] of segments) {
-          if (x2 - x1 < 8) continue;
-          ctx.strokeStyle = '#17121e'; ctx.lineWidth = 62;
-          ctx.beginPath(); ctx.moveTo(x1, wall.y); ctx.lineTo(x2, wall.y); ctx.stroke();
-          ctx.strokeStyle = '#393040'; ctx.lineWidth = 46;
-          ctx.beginPath(); ctx.moveTo(x1, wall.y - 3); ctx.lineTo(x2, wall.y - 3); ctx.stroke();
-          ctx.strokeStyle = '#55475c'; ctx.lineWidth = 3;
-          ctx.beginPath(); ctx.moveTo(x1, wall.y - 23); ctx.lineTo(x2, wall.y - 23); ctx.stroke();
-          for (let x = x1 + 45; x < x2; x += 95) {
+        if (cursor < geom.length) segments.push([cursor, geom.length]);
+        for (const [a, b] of segments) {
+          if (b - a < 8) continue;
+          const p1 = point(a), p2 = point(b);
+          ctx.strokeStyle = '#17121e'; ctx.lineWidth = wall.kind === 'buddy' ? 54 : 62;
+          ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+          ctx.strokeStyle = wall.kind === 'buddy' ? '#34313f' : '#393040'; ctx.lineWidth = wall.kind === 'buddy' ? 39 : 46;
+          ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+          ctx.strokeStyle = wall.kind === 'buddy' ? '#655b70' : '#55475c'; ctx.lineWidth = 3;
+          const edgeOffset = -(wall.thickness || 28) * .72;
+          ctx.beginPath();
+          ctx.moveTo(p1.x + geom.nx * edgeOffset, p1.y + geom.ny * edgeOffset);
+          ctx.lineTo(p2.x + geom.nx * edgeOffset, p2.y + geom.ny * edgeOffset); ctx.stroke();
+          for (let along = a + 45; along < b; along += 95) {
+            const p = point(along);
+            ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(Math.atan2(geom.uy, geom.ux));
             ctx.fillStyle = '#29222f'; ctx.strokeStyle = '#17111d'; ctx.lineWidth = 3;
-            ctx.beginPath(); ctx.moveTo(x - 24, wall.y - 20); ctx.lineTo(x - 5, wall.y - 36); ctx.lineTo(x + 23, wall.y - 18); ctx.lineTo(x + 14, wall.y + 20); ctx.lineTo(x - 18, wall.y + 22); ctx.closePath(); ctx.fill(); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(-24, -20); ctx.lineTo(-5, -36); ctx.lineTo(23, -18); ctx.lineTo(14, 20); ctx.lineTo(-18, 22); ctx.closePath(); ctx.fill(); ctx.stroke();
+            ctx.restore();
           }
         }
         ctx.restore();
@@ -712,6 +756,16 @@
         } else {
           this.label(ctx, openedBy ? `${gate.name || '隘口'} · ${openedBy.short}已开启` : `${gate.name || '隘口'} · 已开启`, gate.x, labelY, '#a9f5dc', 10, true);
         }
+      }
+      if (this.digPreview) {
+        const p = this.digPreview, ok = !!p.ok;
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.angle || 0);
+        ctx.strokeStyle = ok ? '#8effd9' : '#ff7d86'; ctx.fillStyle = ok ? 'rgba(91,255,198,.18)' : 'rgba(255,91,105,.16)';
+        ctx.lineWidth = 4; ctx.setLineDash([10, 7]);
+        const hw = p.halfWidth || 58, thick = p.thickness || 28;
+        ctx.beginPath(); ctx.rect(-hw, -thick - 12, hw * 2, thick * 2 + 24); ctx.fill(); ctx.stroke();
+        ctx.setLineDash([]); ctx.restore();
+        this.label(ctx, ok ? `确认凿门 · ${p.cost}蜜露` : p.reason || '无效位置', p.x, p.y - 62, ok ? '#a8ffe2' : '#ffb1b6', 11, true);
       }
     }
 

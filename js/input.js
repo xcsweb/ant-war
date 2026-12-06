@@ -162,7 +162,7 @@
         this.setBoxMode(false);
       } else if (!g.pan && g.moved <= C.input.tapPixels) {
         const commanding = this.cb.hasSelection && this.cb.hasSelection();
-        if (g.ownId && !commanding) {
+        if (g.ownId && (!commanding || (this.cb.isSingleSelected && this.cb.isSingleSelected(g.ownId)))) {
           if (this.cb.onSelectUnit) this.cb.onSelectUnit(g.ownId);
         } else if (this.cb.onWorldTap) {
           const w = this.renderer.screenToWorld(p.x, p.y);

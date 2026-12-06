@@ -8,7 +8,7 @@
   const C = R.C;
   const TEAM_OF = R.TEAM_OF;
   const THINK_INTERVAL = 2;
-  const MAX_GATES_PER_PLAYER = 3;
+  const MAX_GATES_PER_PLAYER = 4;
   const GATE_RESERVE = 120;
   const SMALL_NEST_COST = C.match.smallNestCost;
 
@@ -60,6 +60,10 @@
     for (const h of state.map.hives || []) {
       if (h.owner === playerId && (!readyOnly || h.upgradeRemaining <= 0)) sources.push(h);
     }
+    for (const pad of state.map.buildPads) {
+      const h = pad.frontierNest;
+      if (h && h.owner === playerId && (!readyOnly || h.upgradeRemaining <= 0)) sources.push(h);
+    }
     return sources;
   }
 
@@ -104,8 +108,12 @@
   }
 
   function siegeGateGoal(state, p, emergency) {
-    if (emergency || state.time < 70 || (p.aiGatesOpened || 0) >= MAX_GATES_PER_PLAYER) return 0;
-    if (!p.aiAttacking || p.aiPathBlocked !== true) return 0;
+    if (emergency || state.time < 24 || (p.aiGatesOpened || 0) >= MAX_GATES_PER_PLAYER) return 0;
+    if ((p.aiGatesOpened || 0) === 0) {
+      const firstGate = state.map.gates.find(g => !g.open && !g.buddy && !g.dug) || state.map.gates.find(g => !g.open);
+      return firstGate ? firstGate.cost + 25 : 0;
+    }
+    if (p.aiPathBlocked !== true && !(p.aiAttacking && state.time > 45)) return 0;
     const target = state.nests.find(n => n.id === p.aiTargetNest);
     const main = state.nests[p.id];
     if (!target || !target.alive || !main) return 0;
@@ -131,11 +139,11 @@
     const nextTier = main.tier + 1;
     const cost = C.match.levels[nextTier - 1].upgradeCost;
     const popPressure = p.pop >= p.popCap - 8;
-    const wantsTier = state.time >= 65 && main.tier < maxRosterTier && army.length >= 10;
+    const wantsTier = state.time >= 48 && main.tier < maxRosterTier && army.length >= 8;
     const damaged = main.hp / main.maxHp < 0.7;
     if (!popPressure && !wantsTier && !damaged) return 0;
-    // 只冻结约四成升级预算；其余蜜露仍可训练，避免为升级长期停兵。
-    return Math.min(p.honey * 0.4, Math.max(45, cost * 0.42));
+    // 只冻结约两成升级预算；其余蜜露仍可训练，避免为升级长期停兵。
+    return Math.min(p.honey * 0.2, Math.max(25, cost * 0.22));
   }
 
   function produce(state, playerOrP, emergency) {
@@ -163,7 +171,7 @@
     const results = [];
 
     // 先让每座小巢都获得订单，再处理主巢；不能因主巢排序靠前而让分巢永久闲置。
-    const orderedSources = sources.filter(s => s.kind === 'hive')
+    const orderedSources = sources.filter(s => s.kind === 'hive' || s.kind === 'frontier')
       .concat(sources.filter(s => s.kind === 'building'))
       .concat(sources.filter(s => s.kind === 'nest'));
     const servedThisStep = new Set();
@@ -172,7 +180,7 @@
       for (const source of orderedSources) {
         if (round > 0 && servedThisStep.has(source.id)) continue;
         if (!source.alive || source.upgradeRemaining > 0) continue;
-        const targetQueue = source.kind === 'nest' ? 3 : source.kind === 'hive' ? C.match.hiveMaxQueue : 2;
+        const targetQueue = source.kind === 'nest' ? 3 : source.kind === 'hive' || source.kind === 'frontier' ? C.match.hiveMaxQueue : 2;
         if (source.queue.length >= targetQueue) continue;
         if (totalQueue(state, p.id) >= C.match.maxQueuePerPlayer) continue;
         const type = chooseUnitType(state, p, source, army, counts, spendable);
@@ -220,7 +228,7 @@
     const current = p.aiPlanTarget != null ? state.map.resources[p.aiPlanTarget] : null;
     let best = null, bestScore = Infinity;
     for (const pad of state.map.buildPads) {
-      if (pad.home >= 0 || padOccupied(state, pad)) continue;
+      if (pad.home >= 0 || pad.frontierNest || padOccupied(state, pad)) continue;
       const ownNear = nearbyOwnCount(army, pad, rally ? 190 : 145);
       if (!rally && ownNear < 1) continue;
       const enemyNear = nearbyEnemyCount(state, p.id, pad.x, pad.y, 230);
@@ -254,16 +262,17 @@
       const hpRatio = source.hp / source.maxHp;
       const damaged = hpRatio < 0.7;
       const popPressure = p.pop >= p.popCap - 8;
-      const wantsTier = source.kind === 'nest' && state.time >= 65 &&
-        source.tier < maxRosterTier && army.length >= 10;
-      const rich = p.honey >= cost + 150 && (p.pop >= 24 || totalQueue(state, p.id) >= 4);
-      let threshold = cost + 85;
-      if (damaged) threshold = cost + 45;
-      if (popPressure) threshold = Math.min(threshold, cost + 35);
-      if (wantsTier) threshold = Math.min(threshold, cost + 70);
-      if (source.kind === 'building') threshold += 35;
+      const wantsTier = state.time >= 52 && source.tier < maxRosterTier && army.length >= 8 &&
+        (source.kind === 'nest' || (state.time > 90 && highestTier >= 2));
+      const rich = p.honey >= cost + 120 && (p.pop >= 20 || totalQueue(state, p.id) >= 4);
+      let threshold = cost + 65;
+      if (damaged) threshold = cost + 35;
+      if (popPressure) threshold = Math.min(threshold, cost + 20);
+      if (wantsTier) threshold = Math.min(threshold, cost + 5);
+      if ((source.kind === 'building' || source.kind === 'frontier') && !wantsTier) threshold += 20;
+      if (source.kind === 'frontier' && state.time < 100) continue;
       if (!(damaged || popPressure || wantsTier || rich) || p.honey < threshold) continue;
-      if (protectedHoney > 0 && p.honey - cost < protectedHoney * 0.35 && !damaged && !popPressure && !wantsTier) continue;
+      if (protectedHoney > 0 && p.honey < cost + 45 && !damaged && !popPressure && !wantsTier) continue;
       let score = 0;
       if (damaged) score += 500 + (1 - hpRatio) * 300;
       if (popPressure) score += 260;
@@ -281,16 +290,16 @@
     const army = armyArg || ownArmy(state, p.id);
     const actions = [];
     const smallNests = state.buildings.filter(b => b.alive && b.playerId === p.id).length;
-    const gateSaving = protectedHoney > 0 && !emergency;
+    const gateSaving = protectedHoney > 0 && !emergency && smallNests > 0;
 
-    // 每个主巢旁的两个 home 基座不受 145 秒限制，优先补一个稳定的第二来源。
+    // 第一座主巢旁分巢是开局经济的一部分，优先于囤兵；之后不再为等建造耽误开门。
     let buildPad = null;
-    if (smallNests < 5 && !gateSaving) {
+    if (smallNests === 0 && !emergency) {
+      const homePad = state.map.buildPads.find(pad => pad.home === p.id && !padOccupied(state, pad));
+      if (homePad && p.honey >= SMALL_NEST_COST) buildPad = homePad;
+    } else if (smallNests < 3 && !gateSaving && state.time > 45) {
       const homePads = state.map.buildPads.filter(pad => pad.home === p.id && !padOccupied(state, pad));
       if (homePads.length && p.honey >= SMALL_NEST_COST + 45) buildPad = homePads[0];
-      else if (!homePads.length || p.honey < SMALL_NEST_COST + 45) {
-        if (p.honey >= SMALL_NEST_COST + 35) buildPad = chooseForwardPad(state, p, army, false);
-      }
     }
     if (buildPad) {
       const result = R.buildAt(state, p.id, buildPad.id);
@@ -363,21 +372,34 @@
 
   function defendHome(state, p, army) {
     const main = state.nests[p.id];
+    p.aiDefenseGoal = null;
     if (!main || !main.alive) return false;
-    const threat = nearestEnemy(state, p.id, main.x, main.y, C.ai.defenseRadius + 150);
+    let defenseNest = main;
+    let threat = nearestEnemy(state, p.id, main.x, main.y, C.ai.defenseRadius + 150);
+    // 3v3 中队友主巢被围时，邻近 AI 必须支援，否则每条边路都会被逐个击破。
+    if (!threat || distance(threat, main) >= C.ai.defenseRadius + 100) {
+      const allyNests = state.nests.filter(n => n.alive && n.playerId !== p.id && TEAM_OF[n.playerId] === p.team && n.hp / n.maxHp < .82);
+      for (const ally of allyNests) {
+        const enemy = nearestEnemy(state, p.id, ally.x, ally.y, 430);
+        if (enemy && distance(enemy, ally) < 350 && (!threat || ally.hp / ally.maxHp < defenseNest.hp / defenseNest.maxHp)) {
+          defenseNest = ally; threat = enemy;
+        }
+      }
+    }
     const sources = ownSources(state, p.id, false);
-    let urgent = threat && distance(threat, main) < C.ai.defenseRadius + 60;
+    let urgent = threat && distance(threat, defenseNest) < (defenseNest === main ? C.ai.defenseRadius + 100 : 350);
     let target = threat;
     if (!urgent) {
       for (const source of sources) {
         if (source === main) continue;
-        const enemy = nearestEnemy(state, p.id, source.x, source.y, 310);
+        const enemy = nearestEnemy(state, p.id, source.x, source.y, 390);
         if (enemy) { urgent = true; target = enemy; break; }
       }
     }
     if (!urgent || !target) return false;
-    const allRecall = main.hp / main.maxHp < 0.62 || distance(target, main) < 300;
-    let defenders = army.filter(u => allRecall || distance(u, main) < 760 || distance(u, target) < 360);
+    if (defenseNest !== main) p.aiDefenseGoal = defenseNest.id;
+    const allRecall = defenseNest.hp / defenseNest.maxHp < 0.62 || distance(target, defenseNest) < 300;
+    let defenders = army.filter(u => allRecall || distance(u, defenseNest) < 760 || distance(u, target) < 360);
     if (!defenders.length) return false;
     defenders = defenders.sort((a, b) => distance(a, target) - distance(b, target)).slice(0, 30);
     p.aiAttacking = false;
@@ -391,6 +413,9 @@
   function updateCapture(state, p, army) {
     let node = p.aiPlanTarget != null ? state.map.resources[p.aiPlanTarget] : null;
     if (node && node.owner === p.id) {
+      army.filter(u => u.aiRole === 'capture' && u.aiTarget === 'resource:' + node.id).forEach(u => {
+        u.aiRole = null; u.aiTarget = null; u.aiOrderTime = 0;
+      });
       p.aiPlanTarget = null;
       p.aiCaptureCycles = (p.aiCaptureCycles || 0) + 1;
       node = null;
@@ -406,7 +431,7 @@
     const desired = Math.min(10, Math.max(3, army.length - 1));
     if (group.length < desired) {
       const selected = new Set(group.map(u => u.id));
-      const extras = army.filter(u => !selected.has(u.id) && u.aiRole !== 'defense')
+      const extras = army.filter(u => !selected.has(u.id) && (!u.aiRole || u.aiRole === 'capture'))
         .sort((a, b) => distance(a, node) - distance(b, node));
       group = group.concat(extras.slice(0, desired - group.length));
     }
@@ -415,35 +440,46 @@
       'capture', key, false);
   }
 
+  function captureNodes(state) {
+    return [...(state.map.hives || []), ...state.map.buildPads.filter(p => p.frontierNest).map(p => p.frontierNest)];
+  }
+
   function chooseHive(state, p, army) {
     const main = state.nests[p.id];
     let best = null, bestScore = Infinity;
-    for (const h of state.map.hives || []) {
+    for (const h of captureNodes(state)) {
       if (h.owner === p.id) continue;
       const enemyOwned = h.owner >= 0 && TEAM_OF[h.owner] !== p.team;
       const danger = nearbyEnemyCount(state, p.id, h.x, h.y, 260);
-      const score = distance(h, main) * .62 + danger * 150 - (enemyOwned ? 110 : 45) +
-        ((h.numericId * 31 + p.id * 17) % 43);
+      const numericId = typeof h.padId === 'number' ? 100 + h.padId : h.numericId;
+      const score = distance(h, main) * .52 + danger * 150 - (enemyOwned ? 130 : 70) +
+        (h.kind === 'frontier' ? -45 : 0) + ((numericId * 31 + p.id * 17) % 43);
       if (score < bestScore) { bestScore = score; best = h; }
     }
     return best;
   }
 
   function updateHiveCapture(state, p, army) {
-    let hive = p.aiHiveTarget ? (state.map.hives || []).find(h => h.id === p.aiHiveTarget) : null;
-    if (hive && hive.owner === p.id) { p.aiHiveTarget = null; hive = null; }
-    const enemyOwned = (state.map.hives || []).some(h => h.owner >= 0 && TEAM_OF[h.owner] !== p.team);
-    if (!hive && ((state.time > 42 && army.length >= 6) || enemyOwned)) {
+    let hive = p.aiHiveTarget ? captureNodes(state).find(h => h.id === p.aiHiveTarget) : null;
+    if (hive && hive.owner === p.id) {
+      const veterans = army.filter(u => u.aiRole === 'hive' && u.aiTarget === hive.id);
+      veterans.forEach((u, i) => {
+        if (i >= 2) { u.aiRole = null; u.aiTarget = null; u.aiOrderTime = 0; }
+      });
+      p.aiHiveTarget = null; hive = null;
+    }
+    const enemyOwned = captureNodes(state).some(h => h.owner >= 0 && TEAM_OF[h.owner] !== p.team);
+    if (!hive && ((state.time > 32 && army.length >= 4) || enemyOwned)) {
       hive = chooseHive(state, p, army);
       p.aiHiveTarget = hive ? hive.id : null;
     }
     if (!hive) return false;
     const key = hive.id;
     let group = army.filter(u => u.aiRole === 'hive' && u.aiTarget === key);
-    const desired = hive.owner >= 0 ? 9 : 6;
+    const desired = hive.owner >= 0 ? 7 : 5;
     if (group.length < desired) {
       const chosen = new Set(group.map(u => u.id));
-      const extras = army.filter(u => !chosen.has(u.id) && u.aiRole !== 'defense')
+      const extras = army.filter(u => !chosen.has(u.id) && (!u.aiRole || u.aiRole === 'hive'))
         .sort((a, b) => distance(a, hive) - distance(b, hive));
       group = group.concat(extras.slice(0, desired - group.length));
     }
@@ -491,10 +527,12 @@
     let best = null, bestScore = Infinity;
     for (const gate of state.map.gates) {
       if (gate.open) continue;
-      if (p.honey < gate.cost + GATE_RESERVE) continue;
+      if (p.honey < gate.cost + 25) continue;
       const projection = pointSegmentDistance(gate, main, target);
       if (!pathBlocked && (projection.t < 0.06 || projection.t > 1.05 || projection.d > 370)) continue;
       let score = projection.d + Math.abs(projection.t - 0.48) * 90 + gate.cost * 0.18;
+      // 队友门只用于确实被隔离墙阻断的支援/借道；进攻敌方主巢优先外门。
+      if (gate.buddy && !pathBlocked) score += 260;
       if (pathBlocked) score -= 420;
       if (score < bestScore) { bestScore = score; best = gate; }
     }
@@ -524,12 +562,12 @@
     const power = attackPower(combatants);
     const count = combatants.length;
     const weakTarget = enemyNest.hp / enemyNest.maxHp < 0.42;
-    let shouldAttack = count >= 10 || power >= 15 ||
-      (state.time > 75 && count >= 7) ||
-      (state.time > 220 && count >= 5) ||
-      (state.time > 340 && count >= 4) ||
-      (weakTarget && count >= 5);
-    if (p.aiAttacking && count >= 4) shouldAttack = true;
+    let shouldAttack = count >= 8 || power >= 12 ||
+      (state.time > 55 && count >= 5) ||
+      (state.time > 150 && count >= 4) ||
+      (state.time > 300 && count >= 3) ||
+      (weakTarget && count >= 4);
+    if (p.aiAttacking && count >= 3) shouldAttack = true;
     if (!shouldAttack) {
       p.aiAttacking = false;
       p.aiTargetNest = null;
@@ -547,7 +585,9 @@
       p.aiPathCheckTime = state.time;
     }
     maybeOpenGate(state, p, enemyNest, !!p.aiPathBlocked);
-    const attackers = army.filter(u => u.type !== 'medic' || army.length >= 12);
+    // 已分派到资源/小巢的小队继续执行占点，不能被同帧总攻反复覆盖。
+    const attackers = army.filter(u => (u.type !== 'medic' || army.length >= 12) &&
+      u.aiRole !== 'capture' && u.aiRole !== 'hive');
     if (attackers.length >= 3) {
       issueIfNeeded(state, p, attackers,
         { type: 'attack', x: enemyNest.x, y: enemyNest.y, targetId: enemyNest.id },
@@ -567,9 +607,27 @@
     const economy = buildEconomy(state, p, army, defending, gateGoal);
     const production = produce(state, p, defending);
 
+    const enemyNest = chooseEnemyNest(state, p);
+    const allyGoal = p.aiDefenseGoal != null ? state.nests.find(n => n.id === p.aiDefenseGoal) : null;
+    if (allyGoal && p.aiGatesOpened < MAX_GATES_PER_PLAYER) {
+      const main = state.nests[p.id];
+      if (p.aiAllyPathTime == null || state.time - p.aiAllyPathTime >= 4 || p.aiAllyPathTarget !== allyGoal.id) {
+        p.aiAllyPathBlocked = !main || state.map.findPath(main.x, main.y, allyGoal.x, allyGoal.y).length === 0;
+        p.aiAllyPathTime = state.time; p.aiAllyPathTarget = allyGoal.id;
+      }
+      const blocked = p.aiAllyPathBlocked;
+      if (blocked && p.honey >= 115) {
+        const gate = maybeOpenGate(state, p, allyGoal, true);
+        if (gate) return { mode: 'gate', gateId: gate.id, economy, production };
+      }
+    }
+    if (gateGoal > 0 && ((p.aiGatesOpened || 0) === 0 || p.aiPathBlocked)) {
+      const gate = maybeOpenGate(state, p, enemyNest, true);
+      if (gate) return { mode: 'gate', gateId: gate.id, economy, production };
+    }
     if (defending) return { mode: 'defense', economy, production };
 
-    const enemyNest = chooseEnemyNest(state, p);
+    updateHiveCapture(state, p, army);
     if (updateAttack(state, p, army, enemyNest)) {
       p.aiRallyPad = null;
       return { mode: 'attack', target: enemyNest.id, economy, production };
@@ -586,10 +644,6 @@
     if (updatePadRally(state, p, army)) {
       p.aiPlanTarget = null;
       return { mode: 'pad', padId: p.aiRallyPad, economy, production };
-    }
-    if (updateHiveCapture(state, p, army)) {
-      p.aiPlanTarget = null;
-      return { mode: 'hive', hiveId: p.aiHiveTarget, economy, production };
     }
     updateCapture(state, p, army);
     return { mode: 'capture', resourceId: p.aiPlanTarget, economy, production };

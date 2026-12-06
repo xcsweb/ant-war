@@ -94,7 +94,7 @@
       add(h[0], h[1] - 175, -1, 'normal');
     });
     [
-      [930, 2580], [1470, 2580], [700, 2380], [1700, 2380],
+      [930, 2580], [1470, 2580], [690, 2500], [1710, 2500],
       [560, 1830], [1840, 1830], [1040, 2050], [1360, 2050],
       [1030, 1600], [1370, 1600], [1200, 2140],
       [770, 1030], [1630, 1030], [930, 850], [1470, 850],
@@ -114,6 +114,16 @@
       [650, 2070], [1750, 2070], [1030, 2320], [1370, 2320],
       [1030, 1280], [1370, 1280], [700, 850], [1700, 850]
     ].forEach((p, i) => add(p[0], p[1], i < 12 ? Math.floor(i / 2) : -1));
+    // 后八个公共基座同时是可占领的前线小巢；pad 保留原编号供建造/测试引用。
+    list.forEach(pad => {
+      if (pad.home >= 0) return;
+      pad.frontierNest = {
+        id: 'frontier:' + pad.id, kind: 'frontier', entity: 'frontier', padId: pad.id,
+        x: pad.x, y: pad.y, radius: 40, name: '前线小巢',
+        owner: -1, playerId: null, capture: null, tier: 1, alive: true,
+        hp: 1050, maxHp: 1050, upgradeRemaining: 0, upgradingTo: 0, queue: [], cooldown: 0, hitFlash: 0
+      };
+    });
     return list;
   }
 
@@ -147,8 +157,13 @@
 
   function makeBarriers() {
     return [
-      { id: 'south-wall', x1: 260, x2: 2140, y: 2325, thickness: 30 },
-      { id: 'north-wall', x1: 260, x2: 2140, y: 1350, thickness: 30 }
+      { id: 'south-wall', x1: 260, y1: 2325, x2: 2140, y2: 2325, y: 2325, thickness: 30, kind: 'outer' },
+      { id: 'north-wall', x1: 260, y1: 1350, x2: 2140, y2: 1350, y: 1350, thickness: 30, kind: 'outer' },
+      // 四道队友隔离墙横在直接相连的支廊上；每家仍保留自己的外门路线。
+      { id: 'buddy-south-01', x1: 745, y1: 2645, x2: 985, y2: 2845, thickness: 27, kind: 'buddy', team: 0 },
+      { id: 'buddy-south-12', x1: 1415, y1: 2845, x2: 1655, y2: 2645, thickness: 27, kind: 'buddy', team: 0 },
+      { id: 'buddy-north-43', x1: 1415, y1: 855, x2: 1655, y2: 1055, thickness: 27, kind: 'buddy', team: 1 },
+      { id: 'buddy-north-54', x1: 745, y1: 1055, x2: 985, y2: 855, thickness: 27, kind: 'buddy', team: 1 }
     ];
   }
 
@@ -157,8 +172,23 @@
     const resources = makeResources();
     const buildPads = makeBuildPads();
     const hives = makeHives();
-    const gates = makeGates();
     const barriers = makeBarriers();
+    const gates = makeGates();
+    const buddyDefs = [
+      ['b01', 'buddy-south-01', '下左队友门'],
+      ['b12', 'buddy-south-12', '下右队友门'],
+      ['b43', 'buddy-north-43', '上右队友门'],
+      ['b54', 'buddy-north-54', '上左队友门']
+    ];
+    for (const [id, wallId, name] of buddyDefs) {
+      const wall = barriers.find(w => w.id === wallId);
+      gates.push({
+        id, wall: wallId, x: (wall.x1 + wall.x2) / 2, y: (wall.y1 + wall.y2) / 2,
+        angle: Math.atan2(wall.y2 - wall.y1, wall.x2 - wall.x1),
+        halfWidth: 54, thickness: wall.thickness, entity: 'gate', cost: 90, name,
+        open: false, openedBy: null, buddy: true
+      });
+    }
     const nests = C.players.map(p => ({ id: 'nest:' + p.id, playerId: p.id, x: p.x, y: p.y, radius: 58 }));
     const cols = Math.ceil(C.world.width / CELL);
     const rows = Math.ceil(C.world.height / CELL);
@@ -173,31 +203,122 @@
       return false;
     }
 
+    function wallGeometry(wall) {
+      const dx = wall.x2 - wall.x1, dy = wall.y2 - wall.y1;
+      const length = Math.hypot(dx, dy) || 1;
+      const ux = dx / length, uy = dy / length;
+      return { dx, dy, length, ux, uy, nx: -uy, ny: ux };
+    }
+
+    function projectOnWall(wall, x, y) {
+      const g = wallGeometry(wall);
+      const t = ((x - wall.x1) * g.ux + (y - wall.y1) * g.uy) / g.length;
+      const along = t * g.length;
+      const across = (x - wall.x1) * g.nx + (y - wall.y1) * g.ny;
+      return { ...g, t, along, across, x: wall.x1 + g.ux * along, y: wall.y1 + g.uy * along };
+    }
+
     function gateBlocks(g, x, y) {
       if (g.open) return false;
+      const wall = barriers.find(b => b.id === g.wall);
+      if (wall) {
+        const p = projectOnWall(wall, x, y);
+        return p.t >= 0 && p.t <= 1 && Math.abs(p.along - (g.along == null ? projectOnWall(wall, g.x, g.y).along : g.along)) <= g.halfWidth && Math.abs(p.across) <= (g.thickness || 26) + 10;
+      }
       const dx = x - g.x, dy = y - g.y;
-      const c = Math.cos(g.angle), s = Math.sin(g.angle);
-      // local x follows the gate; local y crosses the passage.
-      const along = dx * c + dy * s;
-      const across = -dx * s + dy * c;
-      return Math.abs(along) <= g.thickness + 12 && Math.abs(across) <= g.halfWidth;
+      const c = Math.cos(g.angle || 0), s = Math.sin(g.angle || 0);
+      const along = dx * c + dy * s, across = -dx * s + dy * c;
+      return Math.abs(along) <= (g.thickness || 26) + 12 && Math.abs(across) <= g.halfWidth;
     }
 
     function barrierBlocks(b, x, y) {
-      if (Math.abs(y - b.y) > b.thickness) return false;
-      if (x < b.x1 || x > b.x2) return false;
-      // 墙上的每个门洞只由对应出口控制；其余岩墙不可绕行穿过。
+      const p = projectOnWall(b, x, y);
+      if (p.t < 0 || p.t > 1 || Math.abs(p.across) > b.thickness + 8) return false;
+      // 门洞内：开着的门放行，关闭的门由 gateBlocks 负责；墙体其他部分始终封闭。
       for (const g of gates) {
         if (g.wall !== b.id) continue;
-        if (Math.abs(x - g.x) <= g.halfWidth && !g.open) return true;
-        if (Math.abs(x - g.x) <= g.halfWidth && g.open) return false;
+        const center = g.along == null ? projectOnWall(b, g.x, g.y).along : g.along;
+        if (Math.abs(p.along - center) <= g.halfWidth) return !g.open;
       }
       return true;
     }
 
+    function nearestWall(x, y, maxDistance) {
+      let best = null, bestDistance = maxDistance == null ? 90 : maxDistance;
+      for (const wall of barriers) {
+        const p = projectOnWall(wall, x, y);
+        if (p.t < 0 || p.t > 1) continue;
+        const d = Math.abs(p.across);
+        if (d <= bestDistance) { bestDistance = d; best = { wall, projection: p }; }
+      }
+      return best;
+    }
+
+    function gateCandidate(wallId, x, y) {
+      const wall = barriers.find(b => b.id === wallId);
+      if (!wall) return { ok: false, reason: '没有这段城墙' };
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return { ok: false, reason: '墙点坐标无效' };
+      const p = projectOnWall(wall, x, y);
+      const halfWidth = wall.kind === 'buddy' ? 54 : 62;
+      if (p.t < 0 || p.t > 1) return { ok: false, reason: '只能在城墙两端之间凿门' };
+      if (p.along < halfWidth + 8 || p.along > p.length - halfWidth - 8) return { ok: false, reason: '离墙角太近，换一段墙体' };
+      const center = { x: p.x, y: p.y };
+      for (const g of gates) {
+        if (g.wall !== wall.id) continue;
+        const other = g.along == null ? projectOnWall(wall, g.x, g.y).along : g.along;
+        if (Math.abs(p.along - other) < halfWidth + g.halfWidth + 16) return { ok: false, reason: '这里离另一个门洞太近' };
+      }
+      // 两侧各采样两个位置；必须都在有机地形内，避免向黑虚空开门。
+      const offset = (wall.thickness || 28) + 24;
+      const sides = [-1, 1].map(sign => ({
+        x: center.x + p.nx * offset * sign,
+        y: center.y + p.ny * offset * sign
+      }));
+      if (!sides.every(pt => baseWalkable(pt.x, pt.y))) return { ok: false, reason: '门洞两侧必须连接可通行地面' };
+      const baseCost = wall.kind === 'buddy' ? 90 : 110;
+      const cost = baseCost + Math.round(Math.abs(p.t - .5) * 40 / 10) * 10;
+      return {
+        ok: true, wall, x: center.x, y: center.y, angle: Math.atan2(p.uy, p.ux), along: p.along,
+        halfWidth, thickness: wall.thickness || 26, cost,
+        name: wall.kind === 'buddy' ? '队友通道' : '新建出口'
+      };
+    }
+
+    function canTraverseCandidate(candidate) {
+      if (!candidate || !candidate.ok) return false;
+      const gate = {
+        id: '__preview_dig', wall: candidate.wall.id, x: candidate.x, y: candidate.y, along: candidate.along,
+        angle: candidate.angle, halfWidth: candidate.halfWidth, thickness: candidate.thickness, open: true
+      };
+      gates.push(gate);
+      invalidatePaths();
+      const offset = candidate.thickness + 42;
+      const ax = candidate.x - Math.sin(candidate.angle) * offset, ay = candidate.y + Math.cos(candidate.angle) * offset;
+      const bx = candidate.x + Math.sin(candidate.angle) * offset, by = candidate.y - Math.cos(candidate.angle) * offset;
+      let result = false;
+      try { result = findPath(ax, ay, bx, by).length > 0; } catch (_) { result = false; }
+      const index = gates.lastIndexOf(gate);
+      if (index >= 0) gates.splice(index, 1);
+      invalidatePaths();
+      return result;
+    }
+
+    function inOpenGate(x, y) {
+      for (const g of gates) {
+        if (!g.open) continue;
+        const wall = barriers.find(b => b.id === g.wall);
+        if (!wall) continue;
+        const p = projectOnWall(wall, x, y);
+        const center = g.along == null ? projectOnWall(wall, g.x, g.y).along : g.along;
+        if (Math.abs(p.along - center) <= g.halfWidth - 5 && Math.abs(p.across) <= (g.thickness || 28) + 20) return true;
+      }
+      return false;
+    }
+
     function isWalkable(x, y, ignoreGates) {
       if (x < 25 || y < 25 || x > C.world.width - 25 || y > C.world.height - 25) return false;
-      if (!insideOrganic(x, y)) return false;
+      // 门洞是在岩墙边缘开出的通道；允许覆盖原有机地形边缘，但不能延伸到墙外虚空。
+      if (!insideOrganic(x, y) && !inOpenGate(x, y)) return false;
       if (!ignoreGates) {
         for (const b of barriers) if (barrierBlocks(b, x, y)) return false;
         for (const g of gates) if (gateBlocks(g, x, y)) return false;
@@ -230,6 +351,11 @@
     function passable(cx, cy) {
       return cx >= 0 && cy >= 0 && cx < cols && cy < rows && !!walkable[cy * cols + cx];
     }
+    function baseWalkable(x, y) {
+      if (x < 25 || y < 25 || x > C.world.width - 25 || y > C.world.height - 25) return false;
+      const c = cellAt(x, y);
+      return !blocked[c.y * cols + c.x];
+    }
 
     class MinHeap {
       constructor() { this.a = []; }
@@ -254,7 +380,8 @@
       for (let cy = 0; cy < rows; cy++) {
         for (let cx = 0; cx < cols; cx++) {
           const k = cy * cols + cx;
-          if (!blocked[k] && isWalkable(cx * CELL + CELL / 2, cy * CELL + CELL / 2)) walkable[k] = 1;
+          const wx = cx * CELL + CELL / 2, wy = cy * CELL + CELL / 2;
+          if ((!blocked[k] || inOpenGate(wx, wy)) && isWalkable(wx, wy)) walkable[k] = 1;
         }
       }
       // 连通区域只依赖当前出口状态；不同区域的目标无需执行全图 A*。
@@ -361,7 +488,7 @@
     return {
       width: C.world.width, height: C.world.height, cellSize: CELL, cols, rows,
       nests, resources, buildPads, hives, gates, barriers, regions, corridors, obstacles: [], blocked, connectivity,
-      cellAt, worldAt, passable, isWalkable, gateBlocks, barrierBlocks, findPath, invalidatePaths,
+      cellAt, worldAt, passable, isWalkable, gateBlocks, barrierBlocks, gateCandidate, canTraverseCandidate, nearestWall, projectOnWall, wallGeometry, findPath, invalidatePaths,
       roads: corridors.map(r => r.points), pathVersion: () => pathVersion
     };
   }

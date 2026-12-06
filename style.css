@@ -55,6 +55,8 @@ button:disabled{opacity:.42;cursor:not-allowed;filter:grayscale(.5)}
 .army-btn{width:64px;min-width:64px;min-height:42px;height:42px;font-size:12px;border-radius:13px}
 .box-btn{background:rgba(43,37,65,.95);border-color:#b7a0e588}
 .box-btn.active{background:#73552d;border-color:#ffd45c;color:#fff0b0}
+.dig-btn{background:rgba(37,57,61,.95);border-color:#80d9c488}
+.dig-btn.active{background:#315f55;border-color:#9effe2;color:#e6fff8}
 .cancel-btn{background:rgba(74,38,48,.96);border-color:#ff9b9188;font-size:11px}
 
 /* 单一底部托盘：最大高度约 27vh，可折叠 */
