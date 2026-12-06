@@ -73,7 +73,9 @@
       nextUnitId: 1, nextProjectileId: 1, nextEffectId: 1, nextGateId: 1,
       players: [], nests: [], buildings: [], units: [], projectiles: [], effects: [],
       stats: { kills: {}, nestsDestroyed: {}, buildingsDestroyed: {}, gatesOpened: {}, resourcesCaptured: {}, hivesCaptured: {}, damage: {}, trained: {} },
-      events: [], frame: 0, commandSeq: 0
+      events: [], frame: 0, commandSeq: 0,
+      // 核心测试默认关闭玩家自动托管；H5/抖音正式对局显式开启。
+      autoTrain: options.autoTrain === true
     };
 
     C.players.forEach((p, i) => {
@@ -153,6 +155,8 @@
       combatOrder: null, combatAnchor: null, chaseTime: 0
     };
     u.lastX = u.x; u.lastY = u.y;
+    u.autoOrder = !initial && !state.players[playerId].ai && state.autoTrain === true;
+    u.homeSourceId = source ? source.id : null;
     state.units.push(u);
     if (!popAlreadyReserved) p.pop += def.pop;
     state.stats.trained[playerId]++;
@@ -258,7 +262,7 @@
     if (target.entity === 'resource' || target.kind === 'resource') return 'resource:' + target.id;
     if (target.entity === 'pad' || target.kind === 'pad') return 'pad:' + target.id;
     if (target.entity === 'gate' || target.kind === 'gate') return 'gate:' + target.id;
-    if (target.entity === 'hive' || target.kind === 'hive') return 'hive:' + target.id;
+    if (target.entity === 'hive' || target.kind === 'hive') return String(target.id).indexOf('hive:') === 0 ? target.id : 'hive:' + target.id;
     if (target.entity === 'frontier' || target.kind === 'frontier') return target.id;
     return String(target.id);
   }
@@ -309,7 +313,7 @@
       state.buildings.filter(b => b.alive && b.playerId === playerId).reduce((s, b) => s + b.queue.length, 0) +
       (state.map.hives || []).filter(h => h.owner === playerId).reduce((s, h) => s + h.queue.length, 0) +
       frontierNests(state).filter(h => h.owner === playerId).reduce((s, h) => s + h.queue.length, 0);
-    const queueLimit = source.kind === 'hive' ? C.match.hiveMaxQueue : 5;
+    const queueLimit = source.kind === 'hive' || source.kind === 'frontier' ? C.match.hiveMaxQueue : C.match.maxQueuePerSource;
     if (source.queue.length >= queueLimit || totalQueued >= C.match.maxQueuePerPlayer) return { ok: false, reason: '队列已满' };
     if (p.pop + def.pop > p.popCap) return { ok: false, reason: '人口已达上限' };
     if (p.honey + 1e-6 < def.cost) return { ok: false, reason: '蜜露不足' };
@@ -357,11 +361,10 @@
     const p = state.players[playerId];
     const n = sourceOf(state, sourceId || 'nest:' + playerId);
     if (!n || !n.alive || n.playerId !== playerId) return { ok: false, reason: '没有可升级的蚁巢' };
-    if (n.kind === 'hive') return { ok: false, reason: '中央虫巢不能升级' };
     if (n.kind === 'building' && !n.complete) return { ok: false, reason: '小蚁巢还没建好' };
     if (n.tier >= 3) return { ok: false, reason: '蚁巢已满级' };
     if (n.upgradeRemaining > 0) return { ok: false, reason: '升级正在进行' };
-    const next = levelDef(n.tier + 1, n.kind === 'building');
+    const next = levelDef(n.tier + 1, n.kind !== 'nest');
     if (p.honey < next.upgradeCost) return { ok: false, reason: '蜜露不足' };
     p.honey -= next.upgradeCost;
     n.upgradingTo = n.tier + 1;
@@ -444,7 +447,7 @@
     if (order.targetId && !target) return { ok: false, reason: '目标已不存在', accepted: 0 };
     if (target && order.type === 'attack') {
       if (target.entity === 'resource') {
-        if (target.owner == null || target.owner < 0 || state.players[target.owner].team === state.players[playerId].team) return { ok: false, reason: '这里没有敌方守军', accepted: 0 };
+        return { ok: false, reason: '蜜露点需要派兵占领，不能直接攻击', accepted: 0 };
       } else if (target.entity === 'gate' || target.entity === 'pad' || target.entity === 'hive' || target.entity === 'frontier') {
         return { ok: false, reason: target.entity === 'hive' ? '派兵进入虫巢范围即可占领' : '移动蚁群到此处即可', accepted: 0 };
       } else {
@@ -465,6 +468,7 @@
       u.order = { type: order.type, x: gx, y: gy, targetId: targetRef(target) };
       u.targetId = targetRef(target);
       u.combatOrder = null; u.combatAnchor = null; u.chaseTime = 0;
+      u.autoOrder = false; u.homeSourceId = null;
       u.disengageAt = 0; u.ignoreTargetId = null;
       // 大量单位同时下令时不能同步执行上百次 A*；在后续帧错峰计算。
       u.path = null;
@@ -538,6 +542,122 @@
     });
     // 虫巢是不可摧毁的争夺点，不作为自动攻击建筑；清完守军后由占领逻辑接管。
     return structure;
+  }
+
+  function chooseAutoCapture(state, u) {
+    const player = state.players[u.playerId];
+    if (!player || player.ai) return null;
+    let best = null, bestScore = Infinity;
+    const consider = node => {
+      if (!node) return;
+      const contestedByFoe = node.capture && state.players[node.capture.playerId] &&
+        state.players[node.capture.playerId].team !== player.team;
+      if (node.owner === u.playerId && !contestedByFoe) return;
+      const hostileOwned = node.owner >= 0 && state.players[node.owner] && state.players[node.owner].team !== player.team;
+      const d = distance(u, node);
+      const home = u.homeSourceId ? sourceOf(state, u.homeSourceId) : null;
+      const homeD = home ? distance(home, node) : d;
+      const isHive = node.kind === 'hive' || node.kind === 'frontier';
+      const underAttackAtHome = node.owner === u.playerId && contestedByFoe;
+      let score = d * 0.45 + homeD * 0.55 + (hostileOwned ? 45 : 0) + (contestedByFoe ? -140 : 0);
+      if (underAttackAtHome) score -= 500;
+      if (isHive) score += node.kind === 'hive' ? 110 : 35;
+      if (score < bestScore) { bestScore = score; best = node; }
+    };
+    for (const node of state.map.resources) consider(node);
+    for (const node of state.map.hives || []) consider(node);
+    for (const node of frontierNests(state)) consider(node);
+    return best;
+  }
+
+  function updateAutoOrders(state, u) {
+    if (!u.autoOrder || u.combatOrder) return;
+    const goal = getTarget(state, u.order.targetId);
+    const goalFoeCapture = goal && goal.capture && state.players[goal.capture.playerId] &&
+      state.players[goal.capture.playerId].team !== state.players[u.playerId].team;
+    const validGoal = goal && Number.isFinite(goal.x) && goal.kind !== 'unit' &&
+      (goal.owner !== u.playerId || goalFoeCapture);
+    if (validGoal && u.order.type === 'capture') return;
+    if (u.nextAutoScan && state.time < u.nextAutoScan) return;
+    u.nextAutoScan = state.time + 1.8 + (Number(u.id.split(':')[1]) || 0) % 7 * 0.15;
+    const node = chooseAutoCapture(state, u);
+    if (!node) return;
+    u.order = { type: 'capture', x: node.x, y: node.y, targetId: targetRef(node), auto: true };
+    u.targetId = targetRef(node);
+    u.combatOrder = null; u.combatAnchor = null;
+    u.path = null; u.pathIndex = 0; u.pathCentered = false; u.pathDone = false; u.pathOrderKey = null;
+    u.repath = (Number(u.id.split(':')[1]) || 0) % 10 * 0.04;
+  }
+
+  function autoProductionSources(state) {
+    const sources = state.nests.filter(n => n.alive);
+    for (const b of state.buildings) if (b.alive && b.complete) sources.push(b);
+    for (const h of state.map.hives || []) if (h.owner >= 0) sources.push(h);
+    for (const h of frontierNests(state)) if (h.owner >= 0) sources.push(h);
+    return sources;
+  }
+
+  function updateAutoProduction(state, dt) {
+    if (!state.autoTrain) return;
+    for (const p of state.players) {
+      if (!p.alive || p.ai) continue;
+      p.autoTrainTimer = Math.max(0, (p.autoTrainTimer || 0) - dt);
+      if (p.autoTrainTimer > 0) continue;
+      p.autoTrainTimer = C.match.autoTrainInterval;
+      const sources = autoProductionSources(state).filter(n => n.playerId === p.id && n.upgradeRemaining <= 0 && n.queue.length < 2);
+      if (!sources.length) continue;
+      sources.sort((a, b) => (a.autoTrainCursor || 0) - (b.autoTrainCursor || 0));
+      let queued = false;
+      for (const source of sources) {
+        const roster = rosterFor(p.id).filter(e => e.tier <= source.tier);
+        if (!roster.length) continue;
+        roster.sort((a, b) => a.tier - b.tier);
+        const reserve = state.nests.some(n => n.playerId === p.id && n.tier >= 2) ? 220 : 150;
+        const spendable = Math.max(0, p.honey - reserve);
+        const affordable = roster.filter(e => spendable + 1e-6 >= C.units[e.type].cost && p.pop + C.units[e.type].pop <= p.popCap);
+        if (!affordable.length) continue;
+        // 高级巢仍以初级兵保持持续补给；存款充裕时才招募已解锁的高阶兵。
+        const entry = p.honey > reserve + 140 ? affordable[affordable.length - 1] : affordable[0];
+        const result = train(state, p.id, entry.type, source.id);
+        if (result.ok) {
+          source.autoTrainCursor = state.time + 1 + (source.queue.length || 0) * 0.15;
+          queued = true;
+          break;
+        }
+      }
+      if (queued) p.autoTrainTimer = Math.min(C.match.autoTrainInterval, 0.35);
+    }
+  }
+
+  function findPathWithGateFallback(state, u, tx, ty) {
+    const direct = state.map.findPath(u.x, u.y, tx, ty);
+    if (direct.length) { u.stageGateId = null; u.pathGoalX = tx; u.pathGoalY = ty; return direct; }
+    // 全门关闭时，跨区目标的 A* 为空。先找从当前区域可达、且最接近目标的关门，
+    // 让部队移动到门前而不是在原地反复寻路；门开后会自动恢复原目标路径。
+    let best = null;
+    for (const gate of state.map.gates || []) {
+      if (gate.open) continue;
+      const offsets = [52, 82, 116, -52, -82, -116];
+      let path = [], goal = null;
+      for (const offset of offsets) {
+        const x = gate.x + Math.sin(gate.angle || 0) * offset;
+        const y = gate.y - Math.cos(gate.angle || 0) * offset;
+        const candidate = state.map.findPath(u.x, u.y, x, y);
+        if (candidate.length) { path = candidate; goal = { x, y }; break; }
+      }
+      if (!path.length) continue;
+      const score = Math.hypot(u.x - gate.x, u.y - gate.y) * 0.35 + Math.hypot(gate.x - tx, gate.y - ty) * 0.65;
+      if (!best || score < best.score) best = { gate, path, goal, score };
+    }
+    if (!best) return [];
+    if (u.stageGateId !== best.gate.id && (!state.gateHintAt || state.time - state.gateHintAt > 10)) {
+      state.gateHintAt = state.time;
+      emit(state, 'gate-required', { playerId: u.playerId, gateId: best.gate.id, x: best.gate.x, y: best.gate.y });
+    }
+    u.stageGateId = best.gate.id;
+    u.stageGoalX = best.goal.x; u.stageGoalY = best.goal.y;
+    u.pathGoalX = tx; u.pathGoalY = ty;
+    return best.path;
   }
 
   function moveAlongPath(state, u, dt) {
@@ -698,15 +818,16 @@
   }
 
   function upgradeAndProduce(state, source, dt) {
-    if (!source.alive) return;
+    // 主巢/自建巢有 alive；虫巢和前线小巢是不可摧毁目标，没有该字段也必须生产。
+    if (source.alive === false) return;
     if (source.upgradeRemaining > 0) {
       source.upgradeRemaining -= dt;
       if (source.upgradeRemaining <= 0) {
         source.upgradeRemaining = 0;
         source.tier = source.upgradingTo || source.tier + 1;
         source.upgradingTo = 0;
-        const def = levelDef(source.tier, source.kind === 'building');
-        source.maxHp = source.kind === 'building' ? def.smallHp : def.nestHp;
+        const def = levelDef(source.tier, source.kind !== 'nest');
+        source.maxHp = source.kind === 'nest' ? def.nestHp : def.smallHp;
         source.hp = source.maxHp; // 升级完成：提高上限并立即回满生命。
         emit(state, 'nest-upgraded', { playerId: source.playerId, sourceId: source.id, tier: source.tier });
       }
@@ -882,6 +1003,7 @@
       u.attackAnim = Math.max(0, (u.attackAnim || 0) - dt);
       u.hitFlash = Math.max(0, u.hitFlash - dt);
       u.repath -= dt;
+      updateAutoOrders(state, u);
       if (def.heal) {
         const friends = neighbors(spatial, u.x, u.y, def.range + 20).filter(e => e.alive && e.playerId != null && state.players[e.playerId].team === state.players[u.playerId].team && e.hp < e.maxHp);
         friends.sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp);
@@ -975,12 +1097,13 @@
         if (u.repath <= 0 && (movingTarget || !u.path || u.pathIndex >= u.path.length || u.pathTargetId !== target.id)) {
           const repathId = Number(u.id.split(':')[1]) || 0;
           u.repath = movingTarget ? (u.path && u.path.length ? 0.9 : 1.6) + (repathId % 7) * 0.07 : 2.4 + (repathId % 7) * 0.1;
-          u.path = state.map.findPath(u.x, u.y, target.x, target.y);
+          u.path = findPathWithGateFallback(state, u, target.x, target.y);
           u.pathIndex = 0; u.pathCentered = false; u.pathTargetId = target.id;
         }
       } else if (staticGoal || (!target && u.order.type === 'move')) {
-        const goal = staticGoal || u.order;
-        const orderKey = `${u.order.targetId || u.order.type}:${Math.round(goal.x / 24)}:${Math.round(goal.y / 24)}`;
+        const finalGoal = staticGoal || u.order;
+        const goal = u.stageGateId ? { x: u.stageGoalX, y: u.stageGoalY } : finalGoal;
+        const orderKey = `${u.order.targetId || u.order.type}:${u.stageGateId || 'final'}:${Math.round(goal.x / 24)}:${Math.round(goal.y / 24)}`;
         const pathDone = u.pathDone && u.pathOrderKey === orderKey;
         const goalDistance = Math.hypot(goal.x - u.x, goal.y - u.y);
         if ((!u.path || u.pathIndex >= u.path.length) && u.repath <= 0 && (!pathDone || goalDistance > 42)) {
@@ -991,14 +1114,18 @@
           } else {
             const repathId = Number(u.id.split(':')[1]) || 0;
             u.repath = (u.path && u.path.length ? 1.1 : 1.8) + (repathId % 7) * 0.08;
-            u.path = state.map.findPath(u.x, u.y, goal.x, goal.y);
+            u.path = findPathWithGateFallback(state, u, goal.x, goal.y);
             u.pathIndex = 0; u.pathCentered = false; u.pathDone = false; u.pathOrderKey = orderKey;
           }
         }
       }
       const arrived = moveAlongPath(state, u, dt);
       if (arrived) {
-        if (!target) {
+        if (u.stageGateId) {
+          // 这是关门接驳点，不是最终目标；继续探测门是否已打开。
+          u.pathDone = false;
+          u.repath = Math.min(u.repath, 0.35);
+        } else if (!target) {
           u.pathDone = true;
           u.pathOrderKey = `${u.order.targetId || u.order.type}:${Math.round((staticGoal || u.order).x / 24)}:${Math.round((staticGoal || u.order).y / 24)}`;
         }
@@ -1028,6 +1155,7 @@
       emit(state, 'frenzy', {});
     }
     updateProductionAndIncome(state, dt);
+    updateAutoProduction(state, dt);
     const spatial = buildSpatial(state);
     updateBuildings(state, dt, spatial);
     updateUnits(state, dt, spatial);

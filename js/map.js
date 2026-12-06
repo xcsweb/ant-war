@@ -121,7 +121,8 @@
         id: 'frontier:' + pad.id, kind: 'frontier', entity: 'frontier', padId: pad.id,
         x: pad.x, y: pad.y, radius: 40, name: '前线小巢',
         owner: -1, playerId: null, capture: null, tier: 1, alive: true,
-        hp: 1050, maxHp: 1050, upgradeRemaining: 0, upgradingTo: 0, queue: [], cooldown: 0, hitFlash: 0
+        hp: C.match.levels[0].smallHp, maxHp: C.match.levels[0].smallHp,
+        upgradeRemaining: 0, upgradingTo: 0, queue: [], cooldown: 0, hitFlash: 0
       };
     });
     return list;

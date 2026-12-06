@@ -141,7 +141,7 @@
   }
 
   function resetGame(toMenu) {
-    state = R.createState({ seed: (Date.now() % 100000) + Math.floor(Math.random() * 999) });
+    state = R.createState({ seed: (Date.now() % 100000) + Math.floor(Math.random() * 999), autoTrain: true });
     selected = new Set(); context = null; panelCollapsed = false; paused = false; running = !toMenu; simTime = 0; acc = 0; lastPanelKey = ''; lastContextKey = ''; resultShown = false;
     digMode = false; digPreview = null;
     setSettingsOpen(false);
@@ -224,6 +224,7 @@
       if (e.type === 'build-complete' && e.playerId === playerId) toast('小蚁巢建成 · 可以出兵了');
       if (e.type === 'nest-upgraded' && e.playerId === playerId) toast(`${e.tier}级蚁巢完成 · 生命回满，新兵种解锁`);
       if (e.type === 'gate-opened' && e.playerId === playerId) toast('出口已打开');
+      if (e.type === 'gate-required' && e.playerId === playerId) toast('道路被城门截断 · 蚂蚁已到门前，可点城门解锁或凿门');
       if (e.type === 'nest-destroyed') toast(`${C.players[e.playerId].name}主巢被摧毁`);
       if (e.type === 'match-end') setTimeout(() => showResult([]), 300);
     }
@@ -411,10 +412,8 @@
   function commandAt(w, target) {
     dismissTutorial();
     const ids = [...selected];
-    const enemyResource = target && target.entity === 'resource' && target.owner >= 0 &&
-      state.players[target.owner] && state.players[target.owner].team !== state.players[playerId].team;
-    const attack = target && (target.kind === 'unit' || target.kind === 'nest' || target.kind === 'building' || enemyResource);
-    const type = target && (target.entity === 'resource' && !enemyResource || target.entity === 'hive' || target.entity === 'frontier') ? 'capture' : attack ? 'attack' : 'move';
+    const attack = target && (target.kind === 'unit' || target.kind === 'nest' || target.kind === 'building');
+    const type = target && (target.entity === 'resource' || target.entity === 'hive' || target.entity === 'frontier') ? 'capture' : attack ? 'attack' : 'move';
     const r = R.issueCommand(state, playerId, ids, { x: w.x, y: w.y, targetId: target ? R.targetRef(target) : null, type });
     if (!r.ok) toast(r.reason || '无法到达'); else audio.beep('command');
     renderer.addMarker(w.x, w.y, attack ? 'attack' : 'move');
@@ -546,16 +545,17 @@
     if (!n || !n.alive || n.playerId !== playerId) { context = null; updateHud(true); return; }
     const isHive = n.kind === 'hive';
     const isFrontier = n.kind === 'frontier';
-    const canUpgrade = !isHive;
+    const canUpgrade = n.tier < 3;
     $('selection-title').textContent = `${isHive ? '中央虫巢' : isFrontier ? '前线小巢' : n.kind === 'nest' ? '主巢' : '小蚁巢'} · ${n.tier}级`;
-    $('selection-detail').textContent = isHive ? `前线生产点 · 队列 ${n.queue.length}/${C.match.hiveMaxQueue} · 不可升级` :
-      n.upgradeRemaining > 0 ? `升级中 ${n.upgradeRemaining.toFixed(1)} 秒 · 完成回满血` : `生命 ${Math.ceil(n.hp)}/${n.maxHp} · 升级解锁高阶蚁`;
+    $('selection-detail').textContent = n.upgradeRemaining > 0 ? `本巢升级中 ${n.upgradeRemaining.toFixed(1)} 秒 · 完成回满血` :
+      isHive ? `独立等级 ${n.tier}级 · 队列 ${n.queue.length}/${C.match.hiveMaxQueue} · 升级解锁本巢兵种` :
+      `本巢生命 ${Math.ceil(n.hp)}/${n.maxHp} · 升级解锁本巢高阶蚁`;
     $('selection-count').textContent = `${n.tier}级`;
-    $('nest-growth').classList.toggle('hidden', isHive); $('context-actions').classList.add('hidden'); $('train-grid').classList.remove('hidden');
-    $('nest-hp-bar').style.width = isHive ? '100%' : Math.max(0, n.hp / n.maxHp * 100) + '%';
-    const next = canUpgrade && n.tier < 3 ? R.levelDef(n.tier + 1, n.kind === 'building') : null;
+    $('nest-growth').classList.remove('hidden'); $('context-actions').classList.add('hidden'); $('train-grid').classList.remove('hidden');
+    $('nest-hp-bar').style.width = Math.max(0, n.hp / n.maxHp * 100) + '%';
+    const next = canUpgrade ? R.levelDef(n.tier + 1, n.kind !== 'nest') : null;
     const up = $('btn-upgrade');
-    up.textContent = isHive ? '不可升级' : n.tier >= 3 ? '已满级' : n.upgradeRemaining > 0 ? `${Math.ceil(n.upgradeRemaining)}秒` : `升级 ${next.upgradeCost}`;
+    up.textContent = n.tier >= 3 ? '已满级' : n.upgradeRemaining > 0 ? `${Math.ceil(n.upgradeRemaining)}秒` : `升级 ${next.upgradeCost}`;
     up.disabled = !canUpgrade || n.tier >= 3 || n.upgradeRemaining > 0 || state.players[playerId].honey < (next ? next.upgradeCost : 0);
     const roster = R.rosterFor(playerId);
     const panelKey = `${n.id}:${n.tier}:${n.kind}`;
@@ -563,7 +563,7 @@
       lastPanelKey = panelKey;
       $('train-grid').innerHTML = roster.map(entry => {
         const def = C.units[entry.type];
-        return `<button class="unit-btn ${entry.tier > n.tier ? 'locked' : ''}" data-train="${entry.type}" ${entry.tier > n.tier ? 'disabled' : ''} title="${isHive && entry.tier > 1 ? '虫巢只能生产初、中阶兵' : ''}">
+        return `<button class="unit-btn ${entry.tier > n.tier ? 'locked' : ''}" data-train="${entry.type}" ${entry.tier > n.tier ? 'disabled' : ''} title="本巢达到${entry.tier}级可生产">
           <span class="unit-tier">${entry.tier}阶</span><span class="unit-portrait"><img src="${AVATARS[playerId]}" alt=""></span>
           <span class="unit-name">${entry.name}</span><span class="unit-cost">${def.cost} 蜜露</span>
           <span class="lock-note hidden">${entry.tier}级巢</span></button>`;
@@ -578,11 +578,11 @@
       btn.classList.toggle('locked', locked);
       const note = btn.querySelector('.lock-note');
       note.classList.toggle('hidden', !locked);
-      note.textContent = locked ? (isHive ? '不可生产高阶' : `${entry.tier}级巢`) : '';
+      note.textContent = locked ? `${entry.tier}级巢` : '';
     });
     const q = n.queue[0];
     $('queue-line').classList.remove('hidden');
-    $('queue-line').textContent = q ? `生产中 ${C.units[q.type].name} ${Math.ceil(q.remaining)}秒 · 本巢队列 ${n.queue.length}/${isHive ? C.match.hiveMaxQueue : 5}` : isHive ? '点卡片从虫巢出兵 · 失守会清空本巢队列' : '点卡片生产 · 蚂蚁会从当前蚁巢走出';
+    $('queue-line').textContent = q ? `生产中 ${C.units[q.type].name} ${Math.ceil(q.remaining)}秒 · 本巢队列 ${n.queue.length}/${isHive || isFrontier ? C.match.hiveMaxQueue : C.match.maxQueuePerSource}` : '自动补兵并就近争夺 · 也可点卡片手动生产';
   }
 
   function renderHivePanel() {
@@ -592,7 +592,7 @@
       const frontier = h.kind === 'frontier';
       const owner = h.owner < 0 ? (frontier ? '中立小巢' : '中立无人占领') : `${C.players[h.owner].name}控制`;
       const cap = h.capture ? ` · 争夺 ${Math.floor(h.capture.progress / C.match.hiveCaptureSeconds * 100)}%` : '';
-      setContext(frontier ? `前线小巢 · ${h.tier}级` : h.name, `${owner}${cap} · 不可摧毁，守军在场时暂停争夺`, `${h.tier}级`,
+      setContext(frontier ? `前线小巢 · ${h.tier}级` : `${h.name} · ${h.tier}级`, `${owner}${cap} · 争夺中仍可出兵，进度归零后可反复争夺`, `${h.tier}级`,
         contextButton('派兵争夺', frontier ? '占领后可升级、生产；可反复易主' : '打退守军后驻留占领；可反复易主', 'capture', false) +
         contextButton('定位', frontier ? '移动镜头到前线小巢' : '移动镜头到虫巢', 'focus', false));
       return;

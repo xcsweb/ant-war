@@ -584,12 +584,15 @@
           ctx.fillStyle = color; circle(ctx, -44, -28, 7); ctx.fill();
           ctx.strokeStyle = '#241923'; ctx.lineWidth = 2; ctx.stroke();
         }
+        this.drawNestTier(ctx, h.tier || 1, color, true);
+        this.label(ctx, `${h.tier || 1}级`, 43, -38, '#ffe3a3', 10, true);
+        if (h.upgradeRemaining > 0) this.worldBar(ctx, 0, -73, 76, 1 - h.upgradeRemaining / this.upgradeTotal(h, true), '#8fc8ff', 5);
         if (h.capture) {
           const claimant = playerColor(this.state, h.capture.playerId, '#ffd45c');
           this.worldBar(ctx, 0, -61, 82, h.capture.progress / C.match.hiveCaptureSeconds, claimant, 7);
           this.label(ctx, '争夺中 ' + Math.floor(h.capture.progress / C.match.hiveCaptureSeconds * 100) + '%', 0, -71, '#fff4df', 10);
         } else {
-          this.label(ctx, owner ? `${owner.short}·前线虫巢 2级` : '中立虫巢 · 占领出兵', 0, 51, owner ? '#fff2dc' : '#d8c49d', 10.5);
+          this.label(ctx, owner ? `${owner.short}·虫巢 ${h.tier || 1}级` : `中立虫巢 · ${h.tier || 1}级`, 0, 51, owner ? '#fff2dc' : '#d8c49d', 10.5);
           if (h.queue.length) this.label(ctx, `生产 ${h.queue.length}`, 0, -50, hexA(color, .95), 9);
         }
         ctx.restore();
@@ -672,6 +675,8 @@
       ctx.fillStyle = '#241820'; ellipse(ctx, 0, 7, 13, 10); ctx.fill();
       ctx.strokeStyle = hexA(color, .8); ctx.lineWidth = 2; ctx.stroke();
       for (const x of [-19, 19]) { ctx.fillStyle = hexA(color, .5); circle(ctx, x, -8, 4); ctx.fill(); }
+      this.drawNestTier(ctx, h.tier || 1, color, true);
+      this.label(ctx, `${h.tier || 1}级`, 31, -34, '#ffe3a3', 9.5, true);
       if (owner) { ctx.fillStyle = color; circle(ctx, -36, -22, 6); ctx.fill(); ctx.strokeStyle = '#241923'; ctx.lineWidth = 2; ctx.stroke(); }
       if (h.capture) {
         const claimant = playerColor(state, h.capture.playerId, '#ffd45c');
