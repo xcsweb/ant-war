@@ -520,6 +520,8 @@
 
   function maybeOpenGate(state, p, target, pathBlocked) {
     if (!target) return null;
+    // 开局保留短暂的完整无门地图体验；25 秒后允许 AI 主动开门，玩家手动操作不受限。
+    if (state.time < 25) return null;
     const opened = p.aiGatesOpened || 0;
     if (opened >= MAX_GATES_PER_PLAYER) return null;
     const main = state.nests[p.id];

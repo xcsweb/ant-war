@@ -43,6 +43,14 @@
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function dist2(a, b) { const dx = a.x - b.x, dy = a.y - b.y; return dx * dx + dy * dy; }
   function distance(a, b) { return Math.sqrt(dist2(a, b)); }
+  function smoothFacing(u, angle, dt, speed) {
+    if (!Number.isFinite(angle)) return;
+    if (!Number.isFinite(u.facing)) { u.facing = angle; return; }
+    let delta = angle - u.facing;
+    while (delta > Math.PI) delta -= Math.PI * 2;
+    while (delta < -Math.PI) delta += Math.PI * 2;
+    u.facing += delta * (1 - Math.exp(-(speed || 11) * Math.min(0.1, dt)));
+  }
 
   function rngFactory(seed) {
     let s = (seed >>> 0) || 1;
@@ -93,8 +101,14 @@
       for (let n = 0; n < C.match.startingPop; n++) spawnUnit(state, i, initialType, true);
     });
 
+    map.gates.forEach(gate => { gate.open = false; gate.openedBy = null; });
+    map.invalidatePaths();
     map.resources.forEach(node => { node.capture = null; });
-    map.buildPads.forEach(pad => { pad.buildingId = null; });
+    map.hives.forEach(node => { node.capture = null; });
+    map.buildPads.forEach(pad => {
+      pad.buildingId = null;
+      if (pad.frontierNest) pad.frontierNest.capture = null;
+    });
     return state;
   }
 
@@ -454,7 +468,7 @@
       u.disengageAt = 0; u.ignoreTargetId = null;
       // 大量单位同时下令时不能同步执行上百次 A*；在后续帧错峰计算。
       u.path = null;
-      u.pathIndex = 0; u.pathCentered = false;
+      u.pathIndex = 0; u.pathCentered = false; u.pathDone = false; u.pathOrderKey = null;
       u.repath = (i % 12) * 0.035;
       u.stuckTime = 0;
     });
@@ -568,7 +582,7 @@
         u.path = null; u.pathIndex = 0; u.pathCentered = false; u.repath = 0; u.stuckTime = 0;
         return false;
       }
-      u.facing = Math.atan2(dy, dx);
+      smoothFacing(u, Math.atan2(dy, dx), dt, 10);
       u.walk += dt * 9;
     }
     return false;
@@ -580,18 +594,19 @@
     for (const o of near) {
       if (o === u || !o.alive) continue;
       const dx = u.x - o.x, dy = u.y - o.y;
-      const min = u.radius + o.radius + 2;
+      const min = u.radius + o.radius + .5;
       const d2 = dx * dx + dy * dy;
-      if (d2 > 0.01 && d2 < min * min) {
+      if (d2 > 0.01 && d2 < (min - 1.5) * (min - 1.5)) {
         const d = Math.sqrt(d2);
-        px += dx / d * (min - d) / min;
-        py += dy / d * (min - d) / min;
+        const strength = Math.min(1, (min - d) / Math.max(1, min));
+        px += dx / d * strength;
+        py += dy / d * strength;
         count++;
       }
     }
     if (count) {
-      const nx = clamp(u.x + px * 42 * dt, 20, WORLD.width - 20);
-      const ny = clamp(u.y + py * 42 * dt, 20, WORLD.height - 20);
+      const nx = clamp(u.x + px * 24 * dt, 20, WORLD.width - 20);
+      const ny = clamp(u.y + py * 24 * dt, 20, WORLD.height - 20);
       // 与 A* 使用同一网格，避免每只蚂蚁重复做多边形/墙体几何计算。
       const cx = state.map.cellAt(nx, u.y);
       const cy = state.map.cellAt(u.x, ny);
@@ -620,7 +635,7 @@
     u.attackAnim = Math.max(0, (u.attackAnim || 0) - dt);
     const reach = def.range + (target.radius || 20);
     const d = distance(u, target);
-    u.facing = Math.atan2(target.y - u.y, target.x - u.x);
+    smoothFacing(u, Math.atan2(target.y - u.y, target.x - u.x), dt, 13);
     if (d > reach) return false;
     if (u.cooldown <= 0) {
       u.cooldown = def.interval;
@@ -777,30 +792,61 @@
   function capturePoint(state, node, dt, isHive) {
     const radius = C.match.contestRadius + (isHive ? 18 : 0);
     const near = state.units.filter(u => u.alive && Math.hypot(u.x - node.x, u.y - node.y) <= radius);
-    const hostileTeams = new Set();
     const ownerTeam = node.owner >= 0 ? state.players[node.owner].team : null;
-    near.forEach(u => { if (ownerTeam == null || state.players[u.playerId].team !== ownerTeam) hostileTeams.add(state.players[u.playerId].team); });
-    const hasOwnerDefenders = ownerTeam != null && near.some(u => state.players[u.playerId].team === ownerTeam);
-    // 已归属点有守军与敌方争夺者共存时暂停；守军清空后允许占领。
-    if (hasOwnerDefenders && hostileTeams.size > 0) return;
-    const contributors = {};
-    near.forEach(u => {
-      if (ownerTeam != null && state.players[u.playerId].team === ownerTeam) return;
-      contributors[u.playerId] = (contributors[u.playerId] || 0) + 1;
-    });
-    const ids = Object.keys(contributors);
-    if (!ids.length) return;
-    ids.sort((a, b) => contributors[b] - contributors[a]);
-    const claimant = Number(ids[0]);
-    if (hostileTeams.size > 1 || (node.capture && node.capture.playerId !== claimant)) {
-      if (node.capture && node.capture.playerId !== claimant) node.capture = { playerId: claimant, progress: 0 };
-      return;
-    }
-    if (!node.capture || node.capture.playerId !== claimant) node.capture = { playerId: claimant, progress: 0 };
-    node.capture.progress += dt * Math.min(2.2, 0.75 + contributors[claimant] * 0.09);
     const required = isHive ? C.match.hiveCaptureSeconds : C.match.captureSeconds;
+
+    // 已有占领进度时，任何敌方队伍都能反向清除；多方混战也会让进度倒退。
+    // 进度归零前不会易主，归零后必须等争夺者被清空才能由另一方重新推进。
+    const teams = new Map();
+    for (const u of near) {
+      const team = state.players[u.playerId].team;
+      if (!teams.has(team)) teams.set(team, { total: 0, players: {} });
+      const entry = teams.get(team);
+      entry.total++;
+      entry.players[u.playerId] = (entry.players[u.playerId] || 0) + 1;
+    }
+    let leadingTeam = null, leading = 0;
+    for (const [team, entry] of teams) {
+      if (entry.total > leading) { leading = entry.total; leadingTeam = team; }
+    }
+    const ownerCount = ownerTeam == null ? 0 : (teams.get(ownerTeam)?.total || 0);
+    let attacker = null;
+    for (const [team, entry] of teams) {
+      if (team !== ownerTeam && (!attacker || entry.total > attacker.total)) attacker = { team, ...entry };
+    }
+
+    if (node.capture) {
+      const captureTeam = state.players[node.capture.playerId].team;
+      const friendly = teams.get(captureTeam)?.total || 0;
+      let opposing = 0;
+      for (const [team, entry] of teams) if (team !== captureTeam) opposing += entry.total;
+      const net = friendly - opposing;
+      node.capture.contested = opposing > 0;
+      if (net < 0) {
+        // 对方人数占优时清除当前进度；净优势越大，回退越快。
+        node.capture.progress = Math.max(0, node.capture.progress - dt * Math.min(2.8, 0.85 - net * 0.09));
+        if (node.capture.progress <= 0) node.capture = null;
+        return;
+      }
+      if (!friendly && !opposing) return;
+      if (!friendly) return;
+      const contributors = teams.get(captureTeam).players;
+      const ids = Object.keys(contributors).sort((a, b) => contributors[b] - contributors[a]);
+      node.capture.playerId = Number(ids[0]);
+      node.capture.progress = Math.min(required, node.capture.progress + dt * Math.min(2.2, 0.75 + friendly * 0.075 + Math.max(0, net) * 0.035));
+    } else {
+      // 已归属点：攻方必须多于守军才能起条；中立点：唯一领先队伍即可起条。
+      if (!attacker || attacker.total <= ownerCount) return;
+      if (leadingTeam !== attacker.team && leading <= ownerCount) return;
+      const ids = Object.keys(attacker.players).sort((a, b) => attacker.players[b] - attacker.players[a]);
+      const claimant = Number(ids[0]);
+      node.capture = { playerId: claimant, progress: 0, contested: ownerCount > 0 };
+      const net = attacker.total - ownerCount;
+      node.capture.progress += dt * Math.min(2.2, 0.75 + attacker.total * 0.075 + net * 0.035);
+    }
+    if (!node.capture || node.capture.progress < required) return;
     const isFrontier = node.kind === 'frontier';
-    if (node.capture.progress < required) return;
+    const claimant = node.capture.playerId;
     const previous = node.owner;
     node.owner = claimant;
     node.capture = null;
@@ -884,7 +930,7 @@
           if (u.combatOrder) {
             u.order = u.combatOrder;
             u.combatOrder = null; u.combatAnchor = null;
-            u.path = null; u.pathIndex = 0; u.pathCentered = false; u.repath = 0;
+            u.path = null; u.pathIndex = 0; u.pathCentered = false; u.pathDone = false; u.pathOrderKey = null; u.repath = 0;
           }
           if (explicitEnemy) target = explicitEnemy;
           else {
@@ -894,14 +940,27 @@
           if (target) u.targetId = target.id;
         }
       }
-      if (target && (target.kind === 'hive' || target.kind === 'frontier') && u.order.type === 'capture') {
-        // 争夺点无敌；任何兵种都必须进入占领圈，不能停在远程射程内“攻击”。
-        const captureReach = C.match.contestRadius + (target.kind === 'hive' ? 18 : 0) * .72;
-        if (distance(u, target) <= captureReach) {
-          u.path = null; u.pathIndex = 0; u.pathCentered = false;
-          separate(state, u, spatial, dt);
-          continue;
+      let staticGoal = null;
+      if (u.order.type === 'capture') {
+        const captureNode = getTarget(state, u.order.targetId);
+        if (captureNode && Number.isFinite(captureNode.x)) {
+          const isHive = captureNode.kind === 'hive' || captureNode.kind === 'frontier';
+          const unitNumber = Number(u.id.split(':')[1]) || 0;
+          const angle = unitNumber * 2.399963;
+          const ring = (isHive ? 46 : 40) + (unitNumber % 4) * 11;
+          staticGoal = { x: captureNode.x + Math.cos(angle) * ring, y: captureNode.y + Math.sin(angle) * ring };
+          const nodeDistance = distance(u, captureNode);
+          const slotDistance = Math.hypot(u.x - staticGoal.x, u.y - staticGoal.y);
+          const stopRadius = C.match.contestRadius - (isHive ? 12 : 20);
+          if (slotDistance <= 17 || nodeDistance <= (isHive ? 32 : 26) || (nodeDistance <= stopRadius && (!u.path || u.pathIndex >= u.path.length) && u.pathDone)) {
+            u.path = null; u.pathIndex = 0; u.pathCentered = false; u.pathOrderKey = null;
+            smoothFacing(u, Math.atan2(captureNode.y - u.y, captureNode.x - u.x), dt, 7);
+            separate(state, u, spatial, dt);
+            continue;
+          }
         }
+      }
+      if (target && (target.kind === 'hive' || target.kind === 'frontier') && u.order.type === 'capture') {
         target = null; u.targetId = null;
       }
       if (target) {
@@ -912,26 +971,39 @@
           separate(state, u, spatial, dt);
           continue;
         }
-        if (u.repath <= 0) {
+        const movingTarget = target.kind === 'unit';
+        if (u.repath <= 0 && (movingTarget || !u.path || u.pathIndex >= u.path.length || u.pathTargetId !== target.id)) {
           const repathId = Number(u.id.split(':')[1]) || 0;
-          u.repath = (u.path && u.path.length ? 0.9 : 1.6) + (repathId % 7) * 0.07;
+          u.repath = movingTarget ? (u.path && u.path.length ? 0.9 : 1.6) + (repathId % 7) * 0.07 : 2.4 + (repathId % 7) * 0.1;
           u.path = state.map.findPath(u.x, u.y, target.x, target.y);
-          u.pathIndex = 0; u.pathCentered = false;
+          u.pathIndex = 0; u.pathCentered = false; u.pathTargetId = target.id;
         }
-      } else if ((!u.path || u.pathIndex >= u.path.length) && u.repath <= 0) {
-        // 移动/占领命令同样错峰寻路；近距离直接走，避免所有单位挤在同一条 A* 上。
-        const od = Math.hypot(u.order.x - u.x, u.order.y - u.y);
-        if (od <= 34) {
-          u.path = [{ x: u.order.x, y: u.order.y }];
-          u.pathIndex = 0; u.pathCentered = false;
-        } else {
-          const repathId = Number(u.id.split(':')[1]) || 0;
-          u.repath = (u.path && u.path.length ? 1.1 : 1.8) + (repathId % 7) * 0.08;
-          u.path = state.map.findPath(u.x, u.y, u.order.x, u.order.y);
-          u.pathIndex = 0; u.pathCentered = false;
+      } else if (staticGoal || (!target && u.order.type === 'move')) {
+        const goal = staticGoal || u.order;
+        const orderKey = `${u.order.targetId || u.order.type}:${Math.round(goal.x / 24)}:${Math.round(goal.y / 24)}`;
+        const pathDone = u.pathDone && u.pathOrderKey === orderKey;
+        const goalDistance = Math.hypot(goal.x - u.x, goal.y - u.y);
+        if ((!u.path || u.pathIndex >= u.path.length) && u.repath <= 0 && (!pathDone || goalDistance > 42)) {
+          const od = Math.hypot(goal.x - u.x, goal.y - u.y);
+          if (od <= 34) {
+            u.path = [{ x: goal.x, y: goal.y }];
+            u.pathIndex = 0; u.pathCentered = false; u.pathDone = false; u.pathOrderKey = orderKey;
+          } else {
+            const repathId = Number(u.id.split(':')[1]) || 0;
+            u.repath = (u.path && u.path.length ? 1.1 : 1.8) + (repathId % 7) * 0.08;
+            u.path = state.map.findPath(u.x, u.y, goal.x, goal.y);
+            u.pathIndex = 0; u.pathCentered = false; u.pathDone = false; u.pathOrderKey = orderKey;
+          }
         }
       }
       const arrived = moveAlongPath(state, u, dt);
+      if (arrived) {
+        if (!target) {
+          u.pathDone = true;
+          u.pathOrderKey = `${u.order.targetId || u.order.type}:${Math.round((staticGoal || u.order).x / 24)}:${Math.round((staticGoal || u.order).y / 24)}`;
+        }
+        u.path = null; u.pathIndex = 0;
+      }
       if (arrived && !target && u.order.type === 'capture') {
         // 到达资源点后，占领逻辑会自动读取附近友军。
       }
