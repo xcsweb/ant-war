@@ -946,6 +946,17 @@
       const geo = this.antGeometry(u);
       const { trait, tier, size, head, abdomen } = geo;
       ctx.save(); ctx.translate(u.x, u.y);
+      if (u.fuse > 0) {
+        const fuseTotal = def.fuse || .85;
+        const progress = 1 - clamp(u.fuse / fuseTotal, 0, 1);
+        const radius = (def.splash || 62) * (.72 + progress * .28);
+        ctx.fillStyle = `rgba(255,74,58,${.08 + progress * .16})`;
+        ctx.strokeStyle = `rgba(255,196,87,${.55 + progress * .45})`;
+        ctx.lineWidth = 2 + progress * 2.5;
+        ctx.setLineDash([8, 5]); circle(ctx, 0, 0, radius); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+        ctx.strokeStyle = '#fff0b0'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(0, 0, radius, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress); ctx.stroke();
+      }
       if (selected) {
         ctx.strokeStyle = '#baffdf'; ctx.lineWidth = 2.5; ctx.globalAlpha = .95;
         ellipse(ctx, 0, 5, u.radius + 8, (u.radius + 8) * .62); ctx.stroke(); ctx.globalAlpha = 1;
@@ -1027,7 +1038,7 @@
         ctx.fillStyle = '#f4fff8'; rr(ctx, -2, -14, 4, 10, 1); ctx.fill(); rr(ctx, -5, -11, 10, 4, 1); ctx.fill();
       } else if (u.type === 'bomber') {
         ctx.strokeStyle = '#3a2520'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, -20); ctx.quadraticCurveTo(7, -27, 9, -22); ctx.stroke();
-        ctx.fillStyle = Math.sin(this.time * 10) > 0 ? '#ffeb69' : '#ff745c'; circle(ctx, 9, -23, 2.5); ctx.fill();
+        ctx.fillStyle = u.fuse > 0 || Math.sin(this.time * 10) > 0 ? '#ffeb69' : '#ff745c'; circle(ctx, 9, -23, u.fuse > 0 ? 4.5 : 2.5); ctx.fill();
       }
       ctx.restore();
       if (u.hp < u.maxHp || selected) this.worldBar(ctx, u.x, u.y - u.radius - 14, 29, u.hp / u.maxHp, p.color, 4);

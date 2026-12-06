@@ -104,9 +104,9 @@
         heal: 20, desc: '治疗友军 · 自身脆弱', color: '#79e5d5', glyph: '医'
       },
       bomber: {
-        id: 'bomber', name: '爆裂蚁', icon: '爆', cost: 85, pop: 2, hp: 76, damage: 165,
-        range: 31, speed: 77, radius: 12, interval: 1, train: 2.6, aggro: 190,
-        splash: 78, suicide: true, buildingBonus: 1.5, desc: '近身范围爆炸 · 一次性', color: '#ffcf57', glyph: '爆'
+        id: 'bomber', name: '爆裂蚁', icon: '爆', cost: 95, pop: 2, hp: 82, damage: 66,
+        range: 34, speed: 70, radius: 12, interval: 2.4, train: 2.8, aggro: 190,
+        splash: 62, suicide: true, fuse: 0.85, buildingBonus: 1.35, desc: '近身预警后范围爆炸 · 一次性', color: '#ffcf57', glyph: '爆'
       }
     },
     ai: {

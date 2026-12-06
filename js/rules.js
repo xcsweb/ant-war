@@ -517,6 +517,8 @@
       const contestedByFoe = node.capture && state.players[node.capture.playerId] &&
         state.players[node.capture.playerId].team !== player.team;
       if (node.owner === u.playerId && !contestedByFoe) return;
+      const allyOwned = node.owner >= 0 && node.owner !== u.playerId && state.players[node.owner] && state.players[node.owner].team === player.team;
+      if (allyOwned && !contestedByFoe) return;
       const hostileOwned = node.owner >= 0 && state.players[node.owner] && state.players[node.owner].team !== player.team;
       const d = distance(u, node);
       const home = u.homeSourceId ? sourceOf(state, u.homeSourceId) : null;
@@ -609,10 +611,16 @@
       const side = (num % 2) ? 1 : -1;
       const along = lane * Math.min(27, (gate.halfWidth || 58) * 0.42);
       let path = [], goal = null;
-      // 沿墙方向分出等待队列，避免所有单位都挤在门中央的同一个落点。
-      for (const offset of [across, across + 34, -across, -across - 34]) {
-        const x = gate.x + geom.nx * offset * side + geom.ux * along;
-        const y = gate.y + geom.ny * offset * side + geom.uy * along;
+      const offsets = u.stageGateId === gate.id && Number.isFinite(u.stageGoalX)
+        ? [{ x: u.stageGoalX, y: u.stageGoalY }]
+        : [
+            { across, side }, { across: across + 34, side },
+            { across, side: -side }, { across: across + 34, side: -side }
+          ];
+      // 沿墙方向分出等待队列；同一单位保留原等待点，避免左右反复换线。
+      for (const slot of offsets) {
+        const x = slot.x != null ? slot.x : gate.x + geom.nx * slot.across * slot.side + geom.ux * along;
+        const y = slot.y != null ? slot.y : gate.y + geom.ny * slot.across * slot.side + geom.uy * along;
         const candidate = state.map.findPath(u.x, u.y, x, y);
         if (candidate.length) { path = candidate; goal = { x, y }; break; }
       }
@@ -635,14 +643,17 @@
     if (!u.path || u.pathIndex >= u.path.length) return false;
     let p = u.path[u.pathIndex];
     let snapping = false;
-    // 缓存路径以格中心为锚点；单位真实位置若偏离锚点，先回归可走格中心，不跳过首个路径点。
-    if (!u.pathCentered) {
+    // 不再在每次新路径开始时强行回到当前格中心：拥挤分离会让单位持续偏离中心，
+    // 强制吸附正是门前来回抽动的来源。只有严重偏离可行走区域时才重新对齐。
+    if (!u.pathCentered && state.map.wallBlockedAt(u.x, u.y)) {
       const cell = state.map.cellAt(u.x, u.y);
       const walkableCell = state.map.passable(cell.x, cell.y) ? cell : state.map.nearestPassable(cell);
       if (!walkableCell) { u.path = null; u.pathIndex = 0; u.pathCentered = false; u.repath = 0; return false; }
       const center = state.map.worldAt(walkableCell.x, walkableCell.y);
       if (Math.hypot(center.x - u.x, center.y - u.y) > 5) { p = center; snapping = true; }
       else u.pathCentered = true;
+    } else if (!u.pathCentered) {
+      u.pathCentered = true;
     }
     if (p && u.pathCentered && !state.map.lineWalkable(u.x, u.y, p.x, p.y)) {
       u.path = null; u.pathIndex = 0; u.pathCentered = false; u.repath = 0; u.stuckTime = 0;
@@ -696,13 +707,26 @@
       }
     }
     if (count) {
-      const nx = clamp(u.x + px * 24 * dt, 20, WORLD.width - 20);
-      const ny = clamp(u.y + py * 24 * dt, 20, WORLD.height - 20);
+      const magnitude = Math.hypot(px, py);
+      const waitingAtGate = u.stageGateId && u.pathDone;
+      const speed = (waitingAtGate ? 9 : 22) * Math.min(1.8, Math.max(.55, magnitude));
+      const blend = 1 - Math.exp(-8 * dt);
+      u.separateX = (u.separateX || 0) + (px * speed - (u.separateX || 0)) * blend;
+      u.separateY = (u.separateY || 0) + (py * speed - (u.separateY || 0)) * blend;
+      const step = Math.min(1.2, Math.hypot(u.separateX, u.separateY) * dt);
+      const len = Math.hypot(u.separateX, u.separateY) || 1;
+      const nx = clamp(u.x + u.separateX / len * step, 20, WORLD.width - 20);
+      const ny = clamp(u.y + u.separateY / len * step, 20, WORLD.height - 20);
       // 与 A* 使用同一网格，避免每只蚂蚁重复做多边形/墙体几何计算。
       const cx = state.map.cellAt(nx, u.y);
       const cy = state.map.cellAt(u.x, ny);
       if (state.map.passable(cx.x, cx.y) && !state.map.wallBlockedAt(nx, u.y)) u.x = nx;
+      else u.separateX = 0;
       if (state.map.passable(cy.x, cy.y) && !state.map.wallBlockedAt(u.x, ny)) u.y = ny;
+      else u.separateY = 0;
+    } else {
+      u.separateX = (u.separateX || 0) * Math.max(0, 1 - 10 * dt);
+      u.separateY = (u.separateY || 0) * Math.max(0, 1 - 10 * dt);
     }
     const current = state.map.cellAt(u.x, u.y);
     if (!state.map.passable(current.x, current.y) || state.map.wallBlockedAt(u.x, u.y)) {
@@ -715,6 +739,20 @@
     } else {
       u.safeX = u.x; u.safeY = u.y;
     }
+  }
+
+  function detonateBomber(state, u) {
+    if (!u.alive) return;
+    const def = C.units[u.type];
+    const x = u.fuseTarget ? u.fuseTarget.x : u.x;
+    const y = u.fuseTarget ? u.fuseTarget.y : u.y;
+    // 只结算一次范围伤害；旧实现先打主目标再把主目标纳入溅射，中心实际承受双倍伤害。
+    areaDamage(state, u, x, y, def.splash, def.damage, u.playerId);
+    emit(state, 'explosion', { x, y, radius: def.splash || 62, playerId: u.playerId });
+    u.fuse = 0; u.fuseTarget = null;
+    u.hp = 0; u.alive = false;
+    state.players[u.playerId].pop = Math.max(0, state.players[u.playerId].pop - def.pop);
+    emit(state, 'unit-death', { x: u.x, y: u.y, playerId: u.playerId, suicide: true });
   }
 
   function attackOrHeal(state, u, target, dt) {
@@ -736,6 +774,13 @@
           target.hp = Math.min(target.maxHp, target.hp + def.heal);
           emit(state, 'heal', { x: target.x, y: target.y, sourceX: u.x, sourceY: u.y, amount: def.heal });
         }
+      } else if (def.suicide) {
+        if (!u.fuse || u.fuse <= 0) {
+          u.fuse = def.fuse || 0.85;
+          u.fuseTarget = { x: target.x, y: target.y };
+          u.path = null; u.pathIndex = 0;
+          emit(state, 'bomber-fuse', { x: u.x, y: u.y, radius: def.splash || 62, playerId: u.playerId });
+        }
       } else if (def.projectile) {
         state.projectiles.push({
           id: 'proj:' + (state.nextProjectileId++), x: u.x, y: u.y,
@@ -748,10 +793,6 @@
         const options = { buildingBonus: def.buildingBonus || 1 };
         damageTarget(state, target, def.damage, u.playerId, options);
         if (def.splash) areaDamage(state, u, target.x, target.y, def.splash, def.damage, u.playerId, true);
-        if (def.suicide) {
-          emit(state, 'explosion', { x: target.x, y: target.y, radius: def.splash || 80, playerId: u.playerId });
-          u.hp = 0; u.alive = false; state.players[u.playerId].pop = Math.max(0, state.players[u.playerId].pop - def.pop); emit(state, 'unit-death', { x: u.x, y: u.y, playerId: u.playerId, suicide: true });
-        }
         emit(state, 'melee', { x: target.x, y: target.y, type: u.type });
       }
     }
@@ -974,6 +1015,14 @@
       u.attackAnim = Math.max(0, (u.attackAnim || 0) - dt);
       u.hitFlash = Math.max(0, u.hitFlash - dt);
       u.repath -= dt;
+      if (u.fuse > 0) {
+        u.fuse = Math.max(0, u.fuse - dt);
+        u.cooldown = Math.max(u.cooldown, 0.2);
+        smoothFacing(u, u.fuseTarget ? Math.atan2(u.fuseTarget.y - u.y, u.fuseTarget.x - u.x) : u.facing, dt, 8);
+        if (u.fuse <= 0) detonateBomber(state, u);
+        separate(state, u, spatial, dt);
+        continue;
+      }
       updateAutoOrders(state, u);
       if (def.heal) {
         const friends = neighbors(spatial, u.x, u.y, def.range + 20).filter(e => e.alive && e.playerId != null && state.players[e.playerId].team === state.players[u.playerId].team && e.hp < e.maxHp);
@@ -1077,7 +1126,8 @@
         const orderKey = `${u.order.targetId || u.order.type}:${u.stageGateId || 'final'}:${Math.round(goal.x / 24)}:${Math.round(goal.y / 24)}`;
         const pathDone = u.pathDone && u.pathOrderKey === orderKey;
         const goalDistance = Math.hypot(goal.x - u.x, goal.y - u.y);
-        if ((!u.path || u.pathIndex >= u.path.length) && u.repath <= 0 && (!pathDone || goalDistance > 42)) {
+        const waitingAtGate = u.stageGateId && pathDone && goalDistance <= 30;
+        if (!waitingAtGate && (!u.path || u.pathIndex >= u.path.length) && u.repath <= 0 && (!pathDone || goalDistance > 42)) {
           const od = Math.hypot(goal.x - u.x, goal.y - u.y);
           if (od <= 34) {
             u.path = [{ x: goal.x, y: goal.y }];
@@ -1093,9 +1143,12 @@
       const arrived = moveAlongPath(state, u, dt);
       if (arrived) {
         if (u.stageGateId) {
-          // 这是关门接驳点，不是最终目标；继续探测门是否已打开。
-          u.pathDone = false;
-          u.repath = Math.min(u.repath, 0.35);
+          // 已到门前等待位：降低探测频率，被挤开后才重新归位，避免原地反复转向。
+          u.pathDone = true;
+          u.repath = Math.min(u.repath, 1.2);
+          if (Number.isFinite(u.stageGoalX) && Math.hypot(u.x - u.stageGoalX, u.y - u.stageGoalY) > 30) {
+            u.pathDone = false; u.pathOrderKey = null; u.repath = 0;
+          }
         } else if (!target) {
           u.pathDone = true;
           u.pathOrderKey = `${u.order.targetId || u.order.type}:${Math.round((staticGoal || u.order).x / 24)}:${Math.round((staticGoal || u.order).y / 24)}`;

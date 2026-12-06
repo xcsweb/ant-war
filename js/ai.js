@@ -323,6 +323,10 @@
     let best = null, bestScore = Infinity;
     for (const n of state.map.resources) {
       if (n.owner === p.id) continue;
+      const allyOwned = n.owner >= 0 && TEAM_OF[n.owner] === p.team && n.owner !== p.id;
+      const allyContested = allyOwned && n.capture && n.capture.playerId != null && TEAM_OF[n.capture.playerId] !== p.team;
+      // 不抢队友的点；只有队友点正在被争夺时才作为回防目标。
+      if (allyOwned && !allyContested) continue;
       const d = distance(n, main);
       const enemyOwned = n.owner >= 0 && TEAM_OF[n.owner] !== p.team;
       const contested = n.capture && n.capture.playerId !== p.id;
@@ -378,16 +382,30 @@
     let threat = nearestEnemy(state, p.id, main.x, main.y, C.ai.defenseRadius + 150);
     // 3v3 中队友主巢被围时，邻近 AI 必须支援，否则每条边路都会被逐个击破。
     if (!threat || distance(threat, main) >= C.ai.defenseRadius + 100) {
-      const allyNests = state.nests.filter(n => n.alive && n.playerId !== p.id && TEAM_OF[n.playerId] === p.team && n.hp / n.maxHp < .82);
+      const allyNests = state.nests.filter(n => n.alive && n.playerId !== p.id && TEAM_OF[n.playerId] === p.team);
       for (const ally of allyNests) {
-        const enemy = nearestEnemy(state, p.id, ally.x, ally.y, 430);
-        if (enemy && distance(enemy, ally) < 350 && (!threat || ally.hp / ally.maxHp < defenseNest.hp / defenseNest.maxHp)) {
+        const enemy = nearestEnemy(state, p.id, ally.x, ally.y, 520);
+        const allyUnderAttack = enemy && distance(enemy, ally) < 430;
+        const allyLow = ally.hp / ally.maxHp < .82;
+        if (allyUnderAttack && (allyLow || !threat || distance(enemy, ally) < 280)) {
           defenseNest = ally; threat = enemy;
         }
       }
     }
+    // 队友的分巢/虫巢正在被争夺时，附近部队也应回防，不能只看队友主巢血量。
+    if (!threat) {
+      const alliedNodes = captureNodes(state).filter(n => n.owner >= 0 && n.owner !== p.id && TEAM_OF[n.owner] === p.team);
+      for (const node of alliedNodes) {
+        if (!node.capture || !node.capture.playerId || TEAM_OF[node.capture.playerId] === p.team) continue;
+        const enemy = nearestEnemy(state, p.id, node.x, node.y, 360);
+        if (enemy && distance(enemy, node) < C.match.contestRadius + 90) {
+          defenseNest = node; threat = enemy; p.aiDefenseGoal = node.id; break;
+        }
+      }
+    }
     const sources = ownSources(state, p.id, false);
-    let urgent = threat && distance(threat, defenseNest) < (defenseNest === main ? C.ai.defenseRadius + 100 : 350);
+    const defendingAlly = defenseNest !== main;
+    let urgent = threat && distance(threat, defenseNest) < (defendingAlly ? 460 : C.ai.defenseRadius + 100);
     let target = threat;
     if (!urgent) {
       for (const source of sources) {
@@ -398,7 +416,7 @@
     }
     if (!urgent || !target) return false;
     if (defenseNest !== main) p.aiDefenseGoal = defenseNest.id;
-    const allRecall = defenseNest.hp / defenseNest.maxHp < 0.62 || distance(target, defenseNest) < 300;
+    const allRecall = defendingAlly || defenseNest.hp / defenseNest.maxHp < 0.62 || distance(target, defenseNest) < 300;
     let defenders = army.filter(u => allRecall || distance(u, defenseNest) < 760 || distance(u, target) < 360);
     if (!defenders.length) return false;
     defenders = defenders.sort((a, b) => distance(a, target) - distance(b, target)).slice(0, 30);
@@ -449,6 +467,9 @@
     let best = null, bestScore = Infinity;
     for (const h of captureNodes(state)) {
       if (h.owner === p.id) continue;
+      const allyOwned = h.owner >= 0 && TEAM_OF[h.owner] === p.team && h.owner !== p.id;
+      const allyContested = allyOwned && h.capture && h.capture.playerId != null && TEAM_OF[h.capture.playerId] !== p.team;
+      if (allyOwned && !allyContested) continue;
       const enemyOwned = h.owner >= 0 && TEAM_OF[h.owner] !== p.team;
       const danger = nearbyEnemyCount(state, p.id, h.x, h.y, 260);
       const numericId = typeof h.padId === 'number' ? 100 + h.padId : h.numericId;
