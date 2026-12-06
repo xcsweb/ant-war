@@ -384,53 +384,17 @@
     gate.open = true;
     gate.openedBy = playerId;
     state.map.invalidatePaths(gate);
+    // 所有正在该门外等待的单位立即放弃旧接驳路径，重新计算穿门路线。
+    for (const u of state.units) {
+      if (u.stageGateId === gate.id || (u.order && u.order.targetId === 'gate:' + gate.id)) {
+        u.stageGateId = null; u.stageGoalX = null; u.stageGoalY = null;
+        u.path = null; u.pathIndex = 0; u.pathCentered = false; u.pathDone = false;
+        u.pathOrderKey = null; u.repath = 0;
+      }
+    }
     state.stats.gatesOpened[playerId] = (state.stats.gatesOpened[playerId] || 0) + 1;
     emit(state, 'gate-opened', { playerId, gateId, x: gate.x, y: gate.y, cost: gate.cost });
     return { ok: true };
-  }
-
-  function previewGateAt(state, x, y, wallId) {
-    if (!state || !state.map) return { ok: false, reason: '地图尚未准备好' };
-    let wall = wallId ? state.map.barriers.find(b => b.id === wallId) : null;
-    if (!wall) {
-      const nearest = state.map.nearestWall(x, y, 95);
-      wall = nearest && nearest.wall;
-    }
-    if (!wall) return { ok: false, reason: '请点击城墙的有效位置' };
-    const candidate = state.map.gateCandidate(wall.id, x, y);
-    if (candidate.ok && !state.map.canTraverseCandidate(candidate)) {
-      return { ...candidate, ok: false, reason: '这里无法形成可通行门洞，请换一段城墙' };
-    }
-    return candidate;
-  }
-
-  function digGateAt(state, playerId, x, y, wallId) {
-    if (!canControl(state, playerId)) return { ok: false, reason: '已淘汰或对局结束' };
-    const preview = previewGateAt(state, x, y, wallId);
-    if (!preview.ok) return preview;
-    const p = state.players[playerId];
-    if (p.honey + 1e-6 < preview.cost) return { ok: false, reason: `蜜露不足，需要 ${preview.cost}` };
-    const gate = {
-      id: 'dig:' + (state.nextGateId++), entity: 'gate', kind: 'gate',
-      wall: preview.wall.id, x: preview.x, y: preview.y, along: preview.along,
-      angle: preview.angle, halfWidth: preview.halfWidth, thickness: preview.thickness,
-      cost: preview.cost, name: preview.name, open: true, openedBy: playerId, dug: true
-    };
-    state.map.gates.push(gate);
-    state.map.invalidatePaths();
-    const offset = gate.thickness + 42;
-    const ax = gate.x - Math.sin(gate.angle) * offset, ay = gate.y + Math.cos(gate.angle) * offset;
-    const bx = gate.x + Math.sin(gate.angle) * offset, by = gate.y - Math.cos(gate.angle) * offset;
-    const traversable = state.map.findPath(ax, ay, bx, by).length > 0;
-    if (!traversable) {
-      state.map.gates.pop();
-      state.map.invalidatePaths();
-      return { ok: false, reason: '这里无法形成可通行门洞，请换一段城墙' };
-    }
-    p.honey -= gate.cost;
-    state.stats.gatesOpened[playerId] = (state.stats.gatesOpened[playerId] || 0) + 1;
-    emit(state, 'gate-opened', { playerId, gateId: gate.id, x: gate.x, y: gate.y, cost: gate.cost, dug: true });
-    return { ok: true, gate, cost: gate.cost };
   }
 
   function issueCommand(state, playerId, unitIds, order) {
@@ -637,11 +601,18 @@
     let best = null;
     for (const gate of state.map.gates || []) {
       if (gate.open) continue;
-      const offsets = [52, 82, 116, -52, -82, -116];
+      const wall = state.map.barriers.find(b => b.id === gate.wall);
+      const geom = wall ? state.map.wallGeometry(wall) : { ux: Math.cos(gate.angle || 0), uy: Math.sin(gate.angle || 0), nx: -Math.sin(gate.angle || 0), ny: Math.cos(gate.angle || 0) };
+      const num = Number(String(u.id).split(':').pop()) || 0;
+      const lane = num % 5 - 2;
+      const across = 62 + (num % 3) * 24;
+      const side = (num % 2) ? 1 : -1;
+      const along = lane * Math.min(27, (gate.halfWidth || 58) * 0.42);
       let path = [], goal = null;
-      for (const offset of offsets) {
-        const x = gate.x + Math.sin(gate.angle || 0) * offset;
-        const y = gate.y - Math.cos(gate.angle || 0) * offset;
+      // 沿墙方向分出等待队列，避免所有单位都挤在门中央的同一个落点。
+      for (const offset of [across, across + 34, -across, -across - 34]) {
+        const x = gate.x + geom.nx * offset * side + geom.ux * along;
+        const y = gate.y + geom.ny * offset * side + geom.uy * along;
         const candidate = state.map.findPath(u.x, u.y, x, y);
         if (candidate.length) { path = candidate; goal = { x, y }; break; }
       }
@@ -1214,7 +1185,7 @@
   }
 
   return {
-    createState, tick, spawnUnit, train, buildAt, upgradeNest, unlockGate, previewGateAt, digGateAt,
+    createState, tick, spawnUnit, train, buildAt, upgradeNest, unlockGate,
     issueCommand, allOwnIds, getTarget, targetRef, sourceOf, rosterFor, rosterEntry, levelDef,
     damageTarget, destroyNestForTest, snapshot, stateHash, canControl, distance,
     UNIT_TYPES, TEAM_OF, C, M, clamp

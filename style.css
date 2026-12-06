@@ -62,8 +62,6 @@ button:disabled{opacity:.42;cursor:not-allowed;filter:grayscale(.5)}
 .settings-action.active,.settings-action[aria-pressed="true"]{background:#315f55;border-color:#9effe2;color:#e6fff8}
 .box-btn{background:rgba(43,37,65,.95);border-color:#b7a0e588}
 .box-btn.active{background:#73552d;border-color:#ffd45c;color:#fff0b0}
-.dig-btn{background:rgba(37,57,61,.95);border-color:#80d9c488}
-.dig-btn.active{background:#315f55;border-color:#9effe2;color:#e6fff8}
 .single-select-btn{grid-column:1/-1;justify-content:space-between;padding:0 12px;background:rgba(40,58,55,.96);border-color:#72c9b555}
 .single-select-btn b{min-width:34px;padding:3px 8px;border-radius:8px;background:#347568;color:#c9fff1;font-size:10px}
 .single-select-btn[aria-checked="false"] b{background:#4a3a48;color:#c4b5c1}

@@ -9,7 +9,6 @@
   let running = false, paused = false, playerId = 0, last = 0, acc = 0, simTime = 0;
   let selected = new Set(), context = null, panelCollapsed = false, minimapOpen = false;
   let tutorialSeen = false, lastHud = 0, lastPanelKey = '', lastContextKey = '', resultShown = false;
-  let digMode = false, digPreview = null;
   const SETTINGS_KEY = 'ant-war-single-unit-select';
   const settings = { singleUnitSelect: loadSingleUnitSelect() };
 
@@ -86,10 +85,9 @@
     bind('btn-all', selectAll);
     bind('btn-box', () => {
       input.toggleBoxMode();
-      if (input.boxMode) { setDigMode(false); dismissTutorial(); }
+      if (input.boxMode) dismissTutorial();
       setSettingsOpen(false);
     });
-    bind('btn-dig', () => { setDigMode(!digMode); setSettingsOpen(false); });
     bind('btn-cancel', cancelSelection);
     bind('selection-summary', togglePanel);
     bind('focus-home', () => focusSource(state && state.nests[playerId], true));
@@ -143,7 +141,6 @@
   function resetGame(toMenu) {
     state = R.createState({ seed: (Date.now() % 100000) + Math.floor(Math.random() * 999), autoTrain: true });
     selected = new Set(); context = null; panelCollapsed = false; paused = false; running = !toMenu; simTime = 0; acc = 0; lastPanelKey = ''; lastContextKey = ''; resultShown = false;
-    digMode = false; digPreview = null;
     setSettingsOpen(false);
     minimapOpen = false;
     $('minimap').classList.add('hidden');
@@ -224,7 +221,7 @@
       if (e.type === 'build-complete' && e.playerId === playerId) toast('小蚁巢建成 · 可以出兵了');
       if (e.type === 'nest-upgraded' && e.playerId === playerId) toast(`${e.tier}级蚁巢完成 · 生命回满，新兵种解锁`);
       if (e.type === 'gate-opened' && e.playerId === playerId) toast('出口已打开');
-      if (e.type === 'gate-required' && e.playerId === playerId) toast('道路被城门截断 · 蚂蚁已到门前，可点城门解锁或凿门');
+      if (e.type === 'gate-required' && e.playerId === playerId) toast('蚂蚁已到关闭的石门前 · 直接点石门即可消耗蜜露解锁');
       if (e.type === 'nest-destroyed') toast(`${C.players[e.playerId].name}主巢被摧毁`);
       if (e.type === 'match-end') setTimeout(() => showResult([]), 300);
     }
@@ -278,10 +275,33 @@
     if (ids.length) { audio.beep('click'); toast(`已框选 ${ids.length} 只 · 点地面移动，点敌人进攻`); }
   }
 
+  function gateAt(w) {
+    if (!state) return null;
+    let best = null, bestScore = Infinity;
+    for (const g of state.map.gates || []) {
+      const wall = state.map.barriers.find(b => b.id === g.wall);
+      let along = 0, across = Math.hypot(w.x - g.x, w.y - g.y);
+      if (wall) {
+        const p = state.map.projectOnWall(wall, w.x, w.y);
+        const center = g.along == null ? state.map.projectOnWall(wall, g.x, g.y).along : g.along;
+        along = p.along - center; across = Math.abs(p.across);
+      }
+      const halfWidth = Math.max(76, (g.halfWidth || 58) + 24);
+      const halfThick = Math.max(70, (g.thickness || 28) + 44);
+      if (Math.abs(along) <= halfWidth && across <= halfThick) {
+        const score = Math.abs(along) / halfWidth + across / halfThick + (g.open ? 0.25 : 0);
+        if (score < bestScore) { best = g; bestScore = score; }
+      }
+    }
+    return best;
+  }
+
   function pickWorld(w, forCommand) {
     if (!state) return null;
     const near = (x, y, r) => Math.hypot(w.x - x, w.y - y) <= r;
     const unitAt = u => u.alive && near(u.x, u.y, (u.radius || 12) + 10);
+    const tappedGate = gateAt(w);
+    if (tappedGate && !tappedGate.open) return tappedGate;
     // 无选择时交互目标先于蚂蚁；有选择时保留原有命令目标顺序与语义。
     if (forCommand) {
       for (let i = state.units.length - 1; i >= 0; i--) {
@@ -327,49 +347,23 @@
     return null;
   }
 
-  function setDigMode(active) {
-    digMode = !!active;
-    digPreview = null;
-    if (digMode && input.boxMode) input.setBoxMode(false);
-    $('btn-dig').classList.toggle('active', digMode);
-    $('btn-dig').setAttribute('aria-pressed', digMode ? 'true' : 'false');
-    $('btn-dig').textContent = digMode ? '取消凿门' : '凿门';
-    if (renderer) renderer.digPreview = null;
-    if (digMode) {
-      context = { type: 'dig-help' };
-      selected.clear();
-      toast('点城墙选择位置；绿色可凿，红色不可凿');
-    } else if (context && context.type === 'dig-help') context = null;
-    syncSelection(); syncCancelButton(); updateHud(true);
-  }
-
-  function updateDigPreview(w) {
-    const nearest = state.map.nearestWall(w.x, w.y, 105);
-    const result = nearest ? R.previewGateAt(state, w.x, w.y, nearest.wall.id) : { ok: false, reason: '请点击城墙' };
-    digPreview = result.ok ? result : { ...result, x: w.x, y: w.y, angle: nearest ? Math.atan2(nearest.wall.y2 - nearest.wall.y1, nearest.wall.x2 - nearest.wall.x1) : 0 };
-    renderer.digPreview = digPreview;
-    context = { type: 'dig-preview' };
-    updateHud(true);
-  }
-
-  function confirmDig() {
-    if (!digPreview || !digPreview.ok) { toast(digPreview && digPreview.reason || '请先选择有效墙点'); return; }
-    const r = R.digGateAt(state, playerId, digPreview.x, digPreview.y, digPreview.wall.id);
-    toast(r.ok ? `通道已开凿 · -${r.cost}蜜露` : r.reason);
-    if (r.ok) {
-      audio.beep('build');
-      const gate = r.gate;
-      setDigMode(false);
-      context = { type: 'gate', id: gate.id };
-      renderer.addMarker(gate.x, gate.y, 'build');
-    }
-    updateHud(true);
-  }
-
   function worldTap(w, target) {
     if (!state || state.ended || paused) return;
-    if (digMode) { updateDigPreview(w); return; }
     target = pickWorld(w, selected.size > 0);
+    if (target && target.entity === 'gate' && !target.open) {
+      const result = R.unlockGate(state, playerId, target.id);
+      if (result.ok) {
+        audio.beep('build');
+        toast(`${target.name || '石门'}已永久开放 · -${target.cost}蜜露`);
+        renderer.addMarker(target.x, target.y, 'build');
+      } else {
+        toast(`${result.reason} · 开门需要 ${target.cost} 蜜露`);
+      }
+      context = { type: 'gate', id: target.id };
+      setPanelCollapsed(false);
+      updateHud(true);
+      return;
+    }
     const ownSource = target && (target.kind === 'nest' || target.kind === 'building' || target.kind === 'hive' || target.kind === 'frontier') && target.playerId === playerId ? target : null;
     if (ownSource && !selected.size) { selectNest(ownSource); focusSource(ownSource, false); return; }
     if (ownSource && selected.size) { commandAt(w, null); return; }
@@ -439,8 +433,6 @@
 
   function contextAction(action) {
     if (!context) return;
-    if (action === 'dig-confirm') { confirmDig(); return; }
-    if (action === 'dig-cancel') { setDigMode(false); return; }
     if (action === 'capture' || action === 'visit') {
       const hive = (context.type === 'hive' || context.type === 'frontier') ? R.sourceOf(state, context.id) : null;
       const node = hive || state.map.resources[context.id] || state.map.buildPads[context.id];
@@ -513,7 +505,6 @@
     else if (context.type === 'resource') renderResourcePanel();
     else if (context.type === 'pad') renderPadPanel();
     else if (context.type === 'gate') renderGatePanel();
-    else if (context.type === 'dig-help' || context.type === 'dig-preview') renderDigPanel();
     else renderInspectPanel();
     lastContextKey = contextKey;
   }
@@ -626,20 +617,10 @@
   }
   function renderGatePanel() {
     const g = state.map.gates.find(x => x.id === context.id); if (!g) return;
-    setContext(g.buddy ? '队友隔离门' : g.dug ? '新凿通道' : g.name,
-      g.open ? '已永久开放 · 双方均可通行' : g.buddy ? '关闭时阻挡队友直接穿行；开门后可支援或借道' : '花蜜露打开石门，打开后永久通行',
+    setContext(g.buddy ? '队友隔离门' : g.name,
+      g.open ? '已永久开放 · 双方均可通行' : `点击石门即可解锁 · ${g.buddy ? '开门后可支援或借道' : '打开后永久通行'}`,
       g.open ? '已开' : g.cost + '蜜露',
       g.open ? contextButton('定位', '查看已开放的通道', 'focus', false) : contextButton('解锁出口', `${g.cost}蜜露 · 只扣费一次`, 'gate', state.players[playerId].honey < g.cost) + contextButton('定位', '移动镜头到出口', 'focus', false));
-  }
-  function renderDigPanel() {
-    const preview = digPreview;
-    const ok = !!(preview && preview.ok);
-    const enough = ok && state.players[playerId].honey >= preview.cost;
-    setContext(ok ? `可凿：${preview.wall.kind === 'buddy' ? '队友隔离墙' : '外墙'}` : '选择城墙位置',
-      ok ? `门洞两侧可通行 · 永久开放` : preview && preview.reason || '点附近城墙吸附选点；不会在虚空开门',
-      ok ? preview.cost + '蜜露' : '凿门',
-      (ok ? contextButton('确认开凿', `${preview.cost}蜜露 · 开放后永久通行`, 'dig-confirm', !enough) : '') +
-      contextButton('取消', '退出凿门模式，不扣费', 'dig-cancel', false));
   }
   function renderInspectPanel() {
     const n = context.type === 'nest' ? state.nests.find(x => x.id === context.id) : state.buildings.find(x => x.id === context.id);

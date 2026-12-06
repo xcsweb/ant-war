@@ -794,16 +794,6 @@
         ctx.restore();
         this.label(ctx, label, gate.x, labelY + 4, gate.open ? '#a9f5dc' : accent, gate.open ? 10 : 11, false);
       }
-      if (this.digPreview) {
-        const p = this.digPreview, ok = !!p.ok;
-        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.angle || 0);
-        ctx.strokeStyle = ok ? '#8effd9' : '#ff7d86'; ctx.fillStyle = ok ? 'rgba(91,255,198,.18)' : 'rgba(255,91,105,.16)';
-        ctx.lineWidth = 4; ctx.setLineDash([10, 7]);
-        const hw = p.halfWidth || 58, thick = p.thickness || 28;
-        ctx.beginPath(); ctx.rect(-hw, -thick - 12, hw * 2, thick * 2 + 24); ctx.fill(); ctx.stroke();
-        ctx.setLineDash([]); ctx.restore();
-        this.label(ctx, ok ? `确认凿门 · ${p.cost}蜜露` : p.reason || '无效位置', p.x, p.y - 62, ok ? '#a8ffe2' : '#ffb1b6', 11, true);
-      }
     }
 
     drawNests(ctx, view) {
