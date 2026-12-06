@@ -579,7 +579,10 @@
     const main = state.nests[p.id];
     // A* 不便宜：目标变化或每 12 秒检查一次即可，无需每 2 秒为每个势力寻路。
     const pathCheckInterval = p.aiPathBlocked ? 3 : 12;
-    if (changedTarget || p.aiPathCheckTime == null || state.time - p.aiPathCheckTime >= pathCheckInterval) {
+    const due = changedTarget || p.aiPathCheckTime == null || state.time - p.aiPathCheckTime >= pathCheckInterval;
+    // 多个势力的首次/开门后 A* 分到不同决策帧，避免同一帧叠加成长暂停。
+    const slot = Math.floor(state.time * 30) % 6 === p.id;
+    if (due && slot) {
       const path = main ? state.map.findPath(main.x, main.y, enemyNest.x, enemyNest.y) : [];
       p.aiPathBlocked = !path || path.length === 0;
       p.aiPathCheckTime = state.time;
@@ -611,7 +614,8 @@
     const allyGoal = p.aiDefenseGoal != null ? state.nests.find(n => n.id === p.aiDefenseGoal) : null;
     if (allyGoal && p.aiGatesOpened < MAX_GATES_PER_PLAYER) {
       const main = state.nests[p.id];
-      if (p.aiAllyPathTime == null || state.time - p.aiAllyPathTime >= 4 || p.aiAllyPathTarget !== allyGoal.id) {
+      const allyDue = p.aiAllyPathTime == null || state.time - p.aiAllyPathTime >= 4 || p.aiAllyPathTarget !== allyGoal.id;
+      if (allyDue && Math.floor(state.time * 30) % 6 === (p.id + 3) % 6) {
         p.aiAllyPathBlocked = !main || state.map.findPath(main.x, main.y, allyGoal.x, allyGoal.y).length === 0;
         p.aiAllyPathTime = state.time; p.aiAllyPathTarget = allyGoal.id;
       }

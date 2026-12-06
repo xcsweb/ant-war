@@ -110,10 +110,26 @@
     const nest = source || state.nests[playerId];
     const angle = state.rand() * Math.PI * 2;
     const ring = initial ? 78 + state.rand() * 68 : (nest.kind === 'nest' ? 70 : 40) + state.rand() * 26;
+    let spawnX = clamp(nest.x + Math.cos(angle) * ring, 30, WORLD.width - 30);
+    let spawnY = clamp(nest.y + Math.sin(angle) * ring, 30, WORLD.height - 30);
+    const spawnCell = state.map.cellAt(spawnX, spawnY);
+    if (!state.map.passable(spawnCell.x, spawnCell.y) || state.map.wallBlockedAt(spawnX, spawnY)) {
+      // 前线小巢可能贴近城墙：沿出生环寻找同一侧的合法出口，不把蚂蚁直接生在墙里。
+      for (let attempt = 1; attempt < 32; attempt++) {
+        const a = angle + attempt * Math.PI * 2 / 32;
+        const x = clamp(nest.x + Math.cos(a) * ring, 30, WORLD.width - 30);
+        const y = clamp(nest.y + Math.sin(a) * ring, 30, WORLD.height - 30);
+        const c = state.map.cellAt(x, y);
+        if (state.map.passable(c.x, c.y) && !state.map.wallBlockedAt(x, y)) { spawnX = x; spawnY = y; break; }
+      }
+      if (state.map.wallBlockedAt(spawnX, spawnY)) {
+        const safe = state.map.nearestReachableSafe(spawnX, spawnY);
+        if (safe) { spawnX = safe.x; spawnY = safe.y; }
+      }
+    }
     const u = {
       id: 'unit:' + (state.nextUnitId++), kind: 'unit', playerId, type,
-      x: clamp(nest.x + Math.cos(angle) * ring, 30, WORLD.width - 30),
-      y: clamp(nest.y + Math.sin(angle) * ring, 30, WORLD.height - 30),
+      x: spawnX, y: spawnY,
       hp: def.hp, maxHp: def.hp, radius: def.radius, speed: def.speed,
       cooldown: 0, attackAnim: 0, repath: state.rand() * 0.5, path: [], pathIndex: 0,
       order: { type: 'idle', x: nest.x, y: nest.y, targetId: null },
@@ -350,7 +366,7 @@
     p.honey -= gate.cost;
     gate.open = true;
     gate.openedBy = playerId;
-    state.map.invalidatePaths();
+    state.map.invalidatePaths(gate);
     state.stats.gatesOpened[playerId] = (state.stats.gatesOpened[playerId] || 0) + 1;
     emit(state, 'gate-opened', { playerId, gateId, x: gate.x, y: gate.y, cost: gate.cost });
     return { ok: true };
@@ -438,7 +454,7 @@
       u.disengageAt = 0; u.ignoreTargetId = null;
       // 大量单位同时下令时不能同步执行上百次 A*；在后续帧错峰计算。
       u.path = null;
-      u.pathIndex = 0;
+      u.pathIndex = 0; u.pathCentered = false;
       u.repath = (i % 12) * 0.035;
       u.stuckTime = 0;
     });
@@ -513,16 +529,45 @@
   function moveAlongPath(state, u, dt) {
     if (!u.path || u.pathIndex >= u.path.length) return false;
     let p = u.path[u.pathIndex];
+    let snapping = false;
+    // 缓存路径以格中心为锚点；单位真实位置若偏离锚点，先回归可走格中心，不跳过首个路径点。
+    if (!u.pathCentered) {
+      const cell = state.map.cellAt(u.x, u.y);
+      const walkableCell = state.map.passable(cell.x, cell.y) ? cell : state.map.nearestPassable(cell);
+      if (!walkableCell) { u.path = null; u.pathIndex = 0; u.pathCentered = false; u.repath = 0; return false; }
+      const center = state.map.worldAt(walkableCell.x, walkableCell.y);
+      if (Math.hypot(center.x - u.x, center.y - u.y) > 5) { p = center; snapping = true; }
+      else u.pathCentered = true;
+    }
+    if (p && u.pathCentered && !state.map.lineWalkable(u.x, u.y, p.x, p.y)) {
+      u.path = null; u.pathIndex = 0; u.pathCentered = false; u.repath = 0; u.stuckTime = 0;
+      return false;
+    }
     let dx = p.x - u.x, dy = p.y - u.y, d = Math.hypot(dx, dy);
     const step = u.speed * dt;
     if (d <= Math.max(10, step + 4)) {
+      if (snapping) {
+        u.x = p.x; u.y = p.y; u.pathCentered = true;
+        return false;
+      }
       u.pathIndex++;
       if (u.pathIndex >= u.path.length) return true;
       p = u.path[u.pathIndex]; dx = p.x - u.x; dy = p.y - u.y; d = Math.hypot(dx, dy);
+      if (!state.map.lineWalkable(u.x, u.y, p.x, p.y)) {
+        u.path = null; u.pathIndex = 0; u.pathCentered = false; u.repath = 0;
+        return false;
+      }
     }
     if (d > 0.001) {
-      u.x += dx / d * Math.min(step, d);
-      u.y += dy / d * Math.min(step, d);
+      const travel = Math.min(step, d);
+      const nx = u.x + dx / d * travel, ny = u.y + dy / d * travel;
+      const cell = state.map.cellAt(nx, ny);
+      if (state.map.passable(cell.x, cell.y) && state.map.lineWalkable(u.x, u.y, nx, ny)) {
+        u.x = nx; u.y = ny;
+      } else {
+        u.path = null; u.pathIndex = 0; u.pathCentered = false; u.repath = 0; u.stuckTime = 0;
+        return false;
+      }
       u.facing = Math.atan2(dy, dx);
       u.walk += dt * 9;
     }
@@ -545,8 +590,24 @@
       }
     }
     if (count) {
-      u.x += px * 42 * dt; u.y += py * 42 * dt;
-      u.x = clamp(u.x, 20, WORLD.width - 20); u.y = clamp(u.y, 20, WORLD.height - 20);
+      const nx = clamp(u.x + px * 42 * dt, 20, WORLD.width - 20);
+      const ny = clamp(u.y + py * 42 * dt, 20, WORLD.height - 20);
+      // 与 A* 使用同一网格，避免每只蚂蚁重复做多边形/墙体几何计算。
+      const cx = state.map.cellAt(nx, u.y);
+      const cy = state.map.cellAt(u.x, ny);
+      if (state.map.passable(cx.x, cx.y) && !state.map.wallBlockedAt(nx, u.y)) u.x = nx;
+      if (state.map.passable(cy.x, cy.y) && !state.map.wallBlockedAt(u.x, ny)) u.y = ny;
+    }
+    const current = state.map.cellAt(u.x, u.y);
+    if (!state.map.passable(current.x, current.y) || state.map.wallBlockedAt(u.x, u.y)) {
+      const safe = state.map.nearestReachableSafe(u.x, u.y);
+      if (safe) {
+        u.x = safe.x; u.y = safe.y; u.pathCentered = false; u.pathIndex = 0; u.stuckTime = 0;
+      } else if (Number.isFinite(u.safeX) && !state.map.wallBlockedAt(u.safeX, u.safeY)) {
+        u.x = u.safeX; u.y = u.safeY; u.path = null; u.pathIndex = 0; u.pathCentered = false;
+      }
+    } else {
+      u.safeX = u.x; u.safeY = u.y;
     }
   }
 
@@ -816,14 +877,14 @@
             u.disengageAt = state.time + 3.5;
             u.ignoreTargetId = target.id;
             target = null; u.targetId = null; u.combatOrder = null; u.combatAnchor = null;
-            u.path = null; u.pathIndex = 0; u.repath = 0;
+            u.path = null; u.pathIndex = 0; u.pathCentered = false; u.repath = 0;
           }
         }
         if (!target) {
           if (u.combatOrder) {
             u.order = u.combatOrder;
             u.combatOrder = null; u.combatAnchor = null;
-            u.path = null; u.pathIndex = 0; u.repath = 0;
+            u.path = null; u.pathIndex = 0; u.pathCentered = false; u.repath = 0;
           }
           if (explicitEnemy) target = explicitEnemy;
           else {
@@ -837,7 +898,7 @@
         // 争夺点无敌；任何兵种都必须进入占领圈，不能停在远程射程内“攻击”。
         const captureReach = C.match.contestRadius + (target.kind === 'hive' ? 18 : 0) * .72;
         if (distance(u, target) <= captureReach) {
-          u.path = null; u.pathIndex = 0;
+          u.path = null; u.pathIndex = 0; u.pathCentered = false;
           separate(state, u, spatial, dt);
           continue;
         }
@@ -855,19 +916,19 @@
           const repathId = Number(u.id.split(':')[1]) || 0;
           u.repath = (u.path && u.path.length ? 0.9 : 1.6) + (repathId % 7) * 0.07;
           u.path = state.map.findPath(u.x, u.y, target.x, target.y);
-          u.pathIndex = 0;
+          u.pathIndex = 0; u.pathCentered = false;
         }
       } else if ((!u.path || u.pathIndex >= u.path.length) && u.repath <= 0) {
         // 移动/占领命令同样错峰寻路；近距离直接走，避免所有单位挤在同一条 A* 上。
         const od = Math.hypot(u.order.x - u.x, u.order.y - u.y);
         if (od <= 34) {
           u.path = [{ x: u.order.x, y: u.order.y }];
-          u.pathIndex = 0;
+          u.pathIndex = 0; u.pathCentered = false;
         } else {
           const repathId = Number(u.id.split(':')[1]) || 0;
           u.repath = (u.path && u.path.length ? 1.1 : 1.8) + (repathId % 7) * 0.08;
           u.path = state.map.findPath(u.x, u.y, u.order.x, u.order.y);
-          u.pathIndex = 0;
+          u.pathIndex = 0; u.pathCentered = false;
         }
       }
       const arrived = moveAlongPath(state, u, dt);
@@ -879,7 +940,7 @@
         const moved = Math.hypot(u.x - u.lastX, u.y - u.lastY);
         if (moved < 0.4 && u.path && u.pathIndex < u.path.length) u.stuckTime += 1.5; else u.stuckTime = Math.max(0, u.stuckTime - 1);
         u.lastX = u.x; u.lastY = u.y;
-        if (u.stuckTime > 4) { u.path = state.map.findPath(u.x + (state.rand() - 0.5) * 60, u.y + (state.rand() - 0.5) * 60, u.order.x, u.order.y); u.pathIndex = 0; u.stuckTime = 0; }
+        if (u.stuckTime > 4) { u.path = state.map.findPath(u.x + (state.rand() - 0.5) * 60, u.y + (state.rand() - 0.5) * 60, u.order.x, u.order.y); u.pathIndex = 0; u.pathCentered = false; u.stuckTime = 0; }
       }
     }
   }

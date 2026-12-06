@@ -94,11 +94,11 @@
       add(h[0], h[1] - 175, -1, 'normal');
     });
     [
-      [930, 2580], [1470, 2580], [690, 2500], [1710, 2500],
+      [930, 2580], [1470, 2580], [638, 2604], [1500, 2580],
       [560, 1830], [1840, 1830], [1040, 2050], [1360, 2050],
       [1030, 1600], [1370, 1600], [1200, 2140],
-      [770, 1030], [1630, 1030], [930, 850], [1470, 850],
-      [300, 1500], [2100, 2100], [500, 1350], [1900, 1350],
+      [950, 1050], [1450, 1080], [930, 910], [1470, 910],
+      [300, 1500], [2100, 2100], [500, 1420], [1900, 1420],
       [420, 2770], [1980, 2770], [420, 820], [1980, 820]
     ].forEach((p, i) => add(p[0], p[1], -1, i === 10 ? 'rich' : 'normal'));
     list.forEach(n => { if (n.richness === 'home') n.home = true; });
@@ -111,8 +111,8 @@
     [
       [225, 3030], [495, 3030], [1050, 3150], [1350, 3150], [1905, 3030], [2175, 3030],
       [2175, 570], [1905, 570], [1350, 450], [1050, 450], [495, 570], [225, 570],
-      [650, 2070], [1750, 2070], [1030, 2320], [1370, 2320],
-      [1030, 1280], [1370, 1280], [700, 850], [1700, 850]
+      [650, 2070], [1750, 2070], [1030, 2400], [1370, 2400],
+      [1030, 1210], [1370, 1280], [700, 850], [1700, 850]
     ].forEach((p, i) => add(p[0], p[1], i < 12 ? Math.floor(i / 2) : -1));
     // 后八个公共基座同时是可占领的前线小巢；pad 保留原编号供建造/测试引用。
     list.forEach(pad => {
@@ -131,7 +131,7 @@
     return [
       ['hive0', 1200, 1810, '中央虫巢'],
       ['hive1', 790, 1900, '西侧虫巢'],
-      ['hive2', 1610, 1900, '东侧虫巢']
+      ['hive2', 1560, 1900, '东侧虫巢']
     ].map((h, i) => ({
       id: 'hive:' + h[0], key: h[0], numericId: i, x: h[1], y: h[2], name: h[3],
       entity: 'hive', kind: 'hive', owner: -1, playerId: null, capture: null,
@@ -140,31 +140,34 @@
     }));
   }
 
-  function makeGates() {
-    const defs = [
-      ['g0', 1200, 2325, 0, 88, 110, '中央南门', 'south-wall'],
-      ['g1', 560, 2325, 0, 82, 130, '西侧南门', 'south-wall'],
-      ['g2', 1840, 2325, 0, 82, 150, '东侧南门', 'south-wall'],
-      ['g3', 1200, 1350, 0, 88, 170, '中央北门', 'north-wall'],
-      ['g4', 520, 1350, 0, 82, 140, '西侧北门', 'north-wall'],
-      ['g5', 1880, 1350, 0, 82, 160, '东侧北门', 'north-wall']
-    ];
-    return defs.map(g => ({
-      id: g[0], x: g[1], y: g[2], angle: g[3], halfWidth: g[4], thickness: 26,
-      entity: 'gate', cost: g[5], name: g[6], wall: g[7], open: false, openedBy: null
-    }));
+  const OUTER_GATE_DEFS = [
+    { id: 'g0', road: 'r7', y: 2325, cost: 110, name: '中央南门', wall: 'south-wall', length: 640 },
+    { id: 'g1', road: 'r5', y: 2325, cost: 130, name: '西侧南门', wall: 'south-west-wall', length: 470 },
+    { id: 'g2', road: 'r6', y: 2325, cost: 150, name: '东侧南门', wall: 'south-east-wall', length: 470 },
+    { id: 'g3', road: 'r12', y: 1350, cost: 170, name: '中央北门', wall: 'north-wall', length: 640 },
+    { id: 'g4', road: 'r10', y: 1350, cost: 140, name: '西侧北门', wall: 'north-west-wall', length: 470 },
+    { id: 'g5', road: 'r11', y: 1350, cost: 160, name: '东侧北门', wall: 'north-east-wall', length: 470 }
+  ];
+
+  function roadCrossing(road, y) {
+    for (let i = 1; i < road.points.length; i++) {
+      const a = road.points[i - 1], b = road.points[i];
+      if (y < Math.min(a.y, b.y) || y > Math.max(a.y, b.y) || Math.abs(b.y - a.y) < 1e-6) continue;
+      const t = (y - a.y) / (b.y - a.y);
+      if (t < 0 || t > 1) continue;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      return { x: a.x + dx * t, y, angle: Math.atan2(dy, dx) + Math.PI / 2, width: road.width };
+    }
+    return null;
   }
 
-  function makeBarriers() {
-    return [
-      { id: 'south-wall', x1: 260, y1: 2325, x2: 2140, y2: 2325, y: 2325, thickness: 30, kind: 'outer' },
-      { id: 'north-wall', x1: 260, y1: 1350, x2: 2140, y2: 1350, y: 1350, thickness: 30, kind: 'outer' },
-      // 四道队友隔离墙横在直接相连的支廊上；每家仍保留自己的外门路线。
-      { id: 'buddy-south-01', x1: 745, y1: 2645, x2: 985, y2: 2845, thickness: 27, kind: 'buddy', team: 0 },
-      { id: 'buddy-south-12', x1: 1415, y1: 2845, x2: 1655, y2: 2645, thickness: 27, kind: 'buddy', team: 0 },
-      { id: 'buddy-north-43', x1: 1415, y1: 855, x2: 1655, y2: 1055, thickness: 27, kind: 'buddy', team: 1 },
-      { id: 'buddy-north-54', x1: 745, y1: 1055, x2: 985, y2: 855, thickness: 27, kind: 'buddy', team: 1 }
-    ];
+  function wallAcrossPassage(id, center, length, thickness, kind, extra) {
+    const ux = Math.cos(center.angle), uy = Math.sin(center.angle);
+    return {
+      id, x1: center.x - ux * length / 2, y1: center.y - uy * length / 2,
+      x2: center.x + ux * length / 2, y2: center.y + uy * length / 2,
+      y: center.y, thickness, kind, ...(extra || {})
+    };
   }
 
   function createMap() {
@@ -172,21 +175,36 @@
     const resources = makeResources();
     const buildPads = makeBuildPads();
     const hives = makeHives();
-    const barriers = makeBarriers();
-    const gates = makeGates();
-    const buddyDefs = [
-      ['b01', 'buddy-south-01', '下左队友门'],
-      ['b12', 'buddy-south-12', '下右队友门'],
-      ['b43', 'buddy-north-43', '上右队友门'],
-      ['b54', 'buddy-north-54', '上左队友门']
-    ];
-    for (const [id, wallId, name] of buddyDefs) {
-      const wall = barriers.find(w => w.id === wallId);
+    const barriers = [];
+    const gates = [];
+    for (const def of OUTER_GATE_DEFS) {
+      const road = corridors.find(r => r.id === def.road);
+      const crossing = roadCrossing(road, def.y);
+      if (!crossing) throw new Error('外门找不到走廊截面: ' + def.id);
+      const wall = wallAcrossPassage(def.wall, crossing, def.length, 30, 'outer', { road: def.road });
+      barriers.push(wall);
       gates.push({
-        id, wall: wallId, x: (wall.x1 + wall.x2) / 2, y: (wall.y1 + wall.y2) / 2,
-        angle: Math.atan2(wall.y2 - wall.y1, wall.x2 - wall.x1),
-        halfWidth: 54, thickness: wall.thickness, entity: 'gate', cost: 90, name,
-        open: false, openedBy: null, buddy: true
+        id: def.id, wall: wall.id, x: crossing.x, y: crossing.y, along: def.length / 2,
+        angle: crossing.angle, halfWidth: Math.min(88, crossing.width * .52), thickness: 30,
+        entity: 'gate', cost: def.cost, name: def.name, open: false, openedBy: null, road: def.road
+      });
+    }
+    const buddyDefs = [
+      ['b01', 'r3', 2745, 'buddy-south-01', '下左队友门', 0],
+      ['b12', 'r4', 2745, 'buddy-south-12', '下右队友门', 0],
+      ['b43', 'r14', 955, 'buddy-north-43', '上右队友门', 1],
+      ['b54', 'r13', 955, 'buddy-north-54', '上左队友门', 1]
+    ];
+    for (const [id, roadId, y, wallId, name, team] of buddyDefs) {
+      const road = corridors.find(r => r.id === roadId);
+      const crossing = roadCrossing(road, y);
+      if (!crossing) throw new Error('队友门找不到走廊截面: ' + id);
+      const wall = wallAcrossPassage(wallId, crossing, Math.max(300, road.width * 2.1), 27, 'buddy', { team, road: roadId });
+      barriers.push(wall);
+      gates.push({
+        id, wall: wallId, x: crossing.x, y: crossing.y, along: Math.max(300, road.width * 2.1) / 2,
+        angle: crossing.angle, halfWidth: Math.min(58, road.width * .43), thickness: 27,
+        entity: 'gate', cost: 90, name, open: false, openedBy: null, buddy: true, road: roadId
       });
     }
     const nests = C.players.map(p => ({ id: 'nest:' + p.id, playerId: p.id, x: p.x, y: p.y, radius: 58 }));
@@ -374,7 +392,8 @@
     const pathCache = new Map();
     let pathVersion = 0;
     let walkable = blocked;
-    let regionIds = null;
+    let regionIds = null, regionSerial = 0;
+    const regionQueue = new Int32Array(blocked.length);
     function rebuildPathGrid() {
       walkable = new Uint8Array(blocked.length);
       for (let cy = 0; cy < rows; cy++) {
@@ -384,31 +403,53 @@
           if ((!blocked[k] || inOpenGate(wx, wy)) && isWalkable(wx, wy)) walkable[k] = 1;
         }
       }
-      // 连通区域只依赖当前出口状态；不同区域的目标无需执行全图 A*。
-      regionIds = new Int32Array(blocked.length);
-      let region = 0;
-      const queue = new Int32Array(blocked.length);
+      regionIds = null; regionSerial = 0;
+    }
+    function markRegion(start) {
+      if (regionIds[start]) return regionIds[start];
+      const id = ++regionSerial;
+      regionIds[start] = id;
+      let head = 0, tail = 0; regionQueue[tail++] = start;
       const neighbours = [1, -1, cols, -cols, cols + 1, cols - 1, -cols + 1, -cols - 1];
-      for (let start = 0; start < blocked.length; start++) {
-        if (!walkable[start] || regionIds[start]) continue;
-        regionIds[start] = ++region;
-        let head = 0, tail = 0; queue[tail++] = start;
-        while (head < tail) {
-          const k = queue[head++], x = k % cols, y = Math.floor(k / cols);
-          for (const delta of neighbours) {
-            const n = k + delta;
-            if (n < 0 || n >= blocked.length || !walkable[n] || regionIds[n]) continue;
-            const nx = n % cols, ny = Math.floor(n / cols);
-            if (Math.abs(nx - x) > 1 || Math.abs(ny - y) > 1) continue;
-            if (delta === cols + 1 || delta === cols - 1 || delta === -cols + 1 || delta === -cols - 1) {
-              if (!walkable[y * cols + nx] || !walkable[ny * cols + x]) continue;
-            }
-            regionIds[n] = region; queue[tail++] = n;
+      while (head < tail) {
+        const k = regionQueue[head++], x = k % cols, y = Math.floor(k / cols);
+        for (const delta of neighbours) {
+          const n = k + delta;
+          if (n < 0 || n >= blocked.length || !walkable[n] || regionIds[n]) continue;
+          const nx = n % cols, ny = Math.floor(n / cols);
+          if (Math.abs(nx - x) > 1 || Math.abs(ny - y) > 1) continue;
+          if (delta === cols + 1 || delta === cols - 1 || delta === -cols + 1 || delta === -cols - 1) {
+            if (!walkable[y * cols + nx] || !walkable[ny * cols + x]) continue;
           }
+          regionIds[n] = id; regionQueue[tail++] = n;
         }
       }
+      return id;
     }
-    function invalidatePaths() { pathVersion++; pathCache.clear(); rebuildPathGrid(); }
+    function regionsDiffer(a, b) {
+      if (!regionIds) regionIds = new Int32Array(blocked.length);
+      return markRegion(a) !== markRegion(b);
+    }
+    function refreshGateArea(gate) {
+      const wall = barriers.find(b => b.id === gate.wall);
+      if (!wall) { rebuildPathGrid(); return; }
+      const p = projectOnWall(wall, gate.x, gate.y);
+      const reach = gate.halfWidth + (wall.thickness || 28) + CELL * 2;
+      const minX = Math.max(0, Math.floor((p.x - reach) / CELL));
+      const maxX = Math.min(cols - 1, Math.floor((p.x + reach) / CELL));
+      const minY = Math.max(0, Math.floor((p.y - reach) / CELL));
+      const maxY = Math.min(rows - 1, Math.floor((p.y + reach) / CELL));
+      for (let y = minY; y <= maxY; y++) for (let x = minX; x <= maxX; x++) {
+        const k = y * cols + x, wx = x * CELL + CELL / 2, wy = y * CELL + CELL / 2;
+        walkable[k] = (!blocked[k] || inOpenGate(wx, wy)) && isWalkable(wx, wy) ? 1 : 0;
+      }
+      regionIds = null; regionSerial = 0;
+    }
+    function invalidatePaths(gate) {
+      pathVersion++; pathCache.clear();
+      if (gate && gate.wall) refreshGateArea(gate);
+      else rebuildPathGrid();
+    }
     function nearestPassable(cell) {
       if (passable(cell.x, cell.y)) return cell;
       for (let r = 1; r <= 5; r++) {
@@ -421,14 +462,133 @@
       return null;
     }
 
+    function segmentCrossesClosedWall(wall, x1, y1, x2, y2) {
+      const g = wallGeometry(wall);
+      const minX = Math.min(x1, x2), maxX = Math.max(x1, x2), minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
+      if (maxX < Math.min(wall.x1, wall.x2) - 45 || minX > Math.max(wall.x1, wall.x2) + 45 ||
+        maxY < Math.min(wall.y1, wall.y2) - 45 || minY > Math.max(wall.y1, wall.y2) + 45) return false;
+      const length = g.length, halfThick = (wall.thickness || 28) + 8;
+      const ax = (x1 - wall.x1) * g.ux + (y1 - wall.y1) * g.uy;
+      const ay = (x1 - wall.x1) * g.nx + (y1 - wall.y1) * g.ny;
+      const bx = (x2 - wall.x1) * g.ux + (y2 - wall.y1) * g.uy;
+      const by = (x2 - wall.x1) * g.nx + (y2 - wall.y1) * g.ny;
+      const dx = bx - ax, dy = by - ay;
+      let enter = 0, exit = 1;
+      for (const [origin, delta, min, max] of [[ax, dx, 0, length], [ay, dy, -halfThick, halfThick]]) {
+        if (Math.abs(delta) < 1e-9) { if (origin < min || origin > max) return false; continue; }
+        let t0 = (min - origin) / delta, t1 = (max - origin) / delta;
+        if (t0 > t1) [t0, t1] = [t1, t0];
+        enter = Math.max(enter, t0); exit = Math.min(exit, t1);
+        if (enter > exit) return false;
+      }
+      if (exit < 0 || enter > 1) return false;
+      const lo = Math.max(0, enter), hi = Math.min(1, exit);
+      if (hi < lo) return false;
+      // 只允许整段墙体交集落在同一个已开放门洞内；擦到门洞边缘仍视为撞墙。
+      for (const gate of gates) {
+        if (gate.wall !== wall.id || !gate.open) continue;
+        const center = gate.along == null ? projectOnWall(wall, gate.x, gate.y).along : gate.along;
+        const half = gate.halfWidth - 3;
+        const a = ax + dx * lo, b = ax + dx * hi;
+        if (a >= center - half && a <= center + half && b >= center - half && b <= center + half) return false;
+      }
+      return true;
+    }
+
+    function wallSegmentClear(x1, y1, x2, y2) {
+      for (const wall of barriers) if (segmentCrossesClosedWall(wall, x1, y1, x2, y2)) return false;
+      return true;
+    }
+    function wallBlockedAt(x, y) {
+      for (const wall of barriers) {
+        if (x < Math.min(wall.x1, wall.x2) - 50 || x > Math.max(wall.x1, wall.x2) + 50 ||
+          y < Math.min(wall.y1, wall.y2) - 50 || y > Math.max(wall.y1, wall.y2) + 50) continue;
+        if (barrierBlocks(wall, x, y)) return true;
+      }
+      return false;
+    }
+    function nearestReachableSafe(x, y) {
+      const cell = cellAt(x, y);
+      for (let r = 0; r <= 5; r++) {
+        for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+          if (r && Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+          const cx = cell.x + dx, cy = cell.y + dy;
+          if (!passable(cx, cy)) continue;
+          const p = worldAt(cx, cy);
+          if (wallSegmentClear(x, y, p.x, p.y)) return p;
+        }
+      }
+      return null;
+    }
+
+    function lineWalkable(x1, y1, x2, y2) {
+      if (![x1, y1, x2, y2].every(Number.isFinite)) return false;
+      if (!wallSegmentClear(x1, y1, x2, y2)) return false;
+      const dx = x2 - x1, dy = y2 - y1;
+      let x = Math.floor(x1 / CELL), y = Math.floor(y1 / CELL);
+      const endX = Math.floor(x2 / CELL), endY = Math.floor(y2 / CELL);
+      const stepX = Math.sign(dx), stepY = Math.sign(dy);
+      if (stepX < 0 && Math.abs(x1 - x * CELL) < 1e-7) x--;
+      if (stepY < 0 && Math.abs(y1 - y * CELL) < 1e-7) y--;
+      if (!passable(x, y)) return false;
+      if (x === endX && y === endY) return passable(endX, endY);
+      const inf = Infinity;
+      let tMaxX = stepX ? ((x + (stepX > 0 ? 1 : 0)) * CELL - x1) / dx : inf;
+      let tMaxY = stepY ? ((y + (stepY > 0 ? 1 : 0)) * CELL - y1) / dy : inf;
+      const tDeltaX = stepX ? Math.abs(CELL / dx) : inf;
+      const tDeltaY = stepY ? Math.abs(CELL / dy) : inf;
+      let guard = 0;
+      while ((x !== endX || y !== endY) && guard++ < 4096) {
+        if (Math.abs(tMaxX - tMaxY) <= 1e-9) {
+          // 同时跨过横、纵网格线：两个侧向格都必须可走，禁止贴角斜穿。
+          if (!passable(x + stepX, y) || !passable(x, y + stepY)) return false;
+          x += stepX; y += stepY;
+          tMaxX += tDeltaX; tMaxY += tDeltaY;
+        } else if (tMaxX < tMaxY) {
+          x += stepX; tMaxX += tDeltaX;
+        } else {
+          y += stepY; tMaxY += tDeltaY;
+        }
+        if (!passable(x, y)) return false;
+      }
+      return x === endX && y === endY && passable(endX, endY);
+    }
+
+    function smoothPath(points, startWorld, goalWorld) {
+      if (!points.length) return points;
+      const anchors = [startWorld].concat(points);
+      const result = [];
+      let current = 0;
+      while (current < anchors.length - 1) {
+        let next = current + 1;
+        for (let candidate = anchors.length - 1; candidate > current + 1; candidate--) {
+          if (lineWalkable(anchors[current].x, anchors[current].y, anchors[candidate].x, anchors[candidate].y)) {
+            next = candidate;
+            break;
+          }
+        }
+        result.push({ x: anchors[next].x, y: anchors[next].y });
+        current = next;
+      }
+      if (goalWorld && isWalkable(goalWorld.x, goalWorld.y)) {
+        const last = result[result.length - 1];
+        if (!last || Math.hypot(last.x - goalWorld.x, last.y - goalWorld.y) > 1 ||
+          !lineWalkable(last.x, last.y, goalWorld.x, goalWorld.y)) result.push({ x: goalWorld.x, y: goalWorld.y });
+        else result[result.length - 1] = { x: goalWorld.x, y: goalWorld.y };
+      }
+      return result;
+    }
+
     function findPath(sx, sy, tx, ty) {
+      if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(tx) || !Number.isFinite(ty)) return [];
       let start = nearestPassable(cellAt(sx, sy));
       let goal = nearestPassable(cellAt(tx, ty));
       if (!start || !goal) return [];
+      const startWorld = worldAt(start.x, start.y), goalCellWorld = worldAt(goal.x, goal.y);
       const sk = start.y * cols + start.x, gk = goal.y * cols + goal.x;
-      const key = pathVersion + ':' + sk + '>' + gk;
+      const key = pathVersion + ':' + sk + '>' + gk + ':' + Math.round(tx) + ',' + Math.round(ty);
       if (pathCache.has(key)) return pathCache.get(key);
-      if (regionIds[sk] !== regionIds[gk]) { pathCache.set(key, []); return []; }
+      if (regionsDiffer(sk, gk)) { pathCache.set(key, []); return []; }
       const total = cols * rows;
       const g = new Float32Array(total); g.fill(Infinity);
       const came = new Int32Array(total); came.fill(-1);
@@ -466,8 +626,25 @@
           k = came[k];
         }
         cells.reverse();
-        if (cells.length) cells[cells.length - 1] = { x: tx, y: ty };
-        path = cells.filter((p, i) => i === cells.length - 1 || i % 2 === 0);
+        path = cells;
+        // 只做贪心前视合并：每段都从最后保留点重新检查，避免连续跳过锚点累积穿墙。
+        if (cells.length > 2) {
+          const simplified = [];
+          let anchor = startWorld, i = 0;
+          while (i < cells.length) {
+            let furthest = i;
+            const maxLookahead = Math.min(cells.length - 1, i + 10);
+            for (let j = maxLookahead; j > i; j--) {
+              if (lineWalkable(anchor.x, anchor.y, cells[j].x, cells[j].y)) { furthest = j; break; }
+            }
+            const next = cells[furthest];
+            simplified.push(next);
+            anchor = next;
+            i = furthest + 1;
+          }
+          path = simplified;
+        }
+        if (goalCellWorld && (!path.length || Math.hypot(path[path.length - 1].x - goalCellWorld.x, path[path.length - 1].y - goalCellWorld.y) > 1)) path.push(goalCellWorld);
       }
       if (pathCache.size > 700) pathCache.clear();
       pathCache.set(key, path);
@@ -488,7 +665,7 @@
     return {
       width: C.world.width, height: C.world.height, cellSize: CELL, cols, rows,
       nests, resources, buildPads, hives, gates, barriers, regions, corridors, obstacles: [], blocked, connectivity,
-      cellAt, worldAt, passable, isWalkable, gateBlocks, barrierBlocks, gateCandidate, canTraverseCandidate, nearestWall, projectOnWall, wallGeometry, findPath, invalidatePaths,
+      cellAt, worldAt, passable, nearestPassable, nearestReachableSafe, isWalkable, lineWalkable, wallBlockedAt, gateBlocks, barrierBlocks, gateCandidate, canTraverseCandidate, nearestWall, projectOnWall, wallGeometry, findPath, invalidatePaths,
       roads: corridors.map(r => r.points), pathVersion: () => pathVersion
     };
   }

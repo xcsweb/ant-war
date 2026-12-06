@@ -10,6 +10,15 @@
   let selected = new Set(), context = null, panelCollapsed = false, minimapOpen = false;
   let tutorialSeen = false, lastHud = 0, lastPanelKey = '', lastContextKey = '', resultShown = false;
   let digMode = false, digPreview = null;
+  const SETTINGS_KEY = 'ant-war-single-unit-select';
+  const settings = { singleUnitSelect: loadSingleUnitSelect() };
+
+  function loadSingleUnitSelect() {
+    try { return window.localStorage.getItem(SETTINGS_KEY) !== '0'; } catch (e) { return true; }
+  }
+  function saveSingleUnitSelect() {
+    try { window.localStorage.setItem(SETTINGS_KEY, settings.singleUnitSelect ? '1' : '0'); } catch (e) {}
+  }
 
   function resizeStage() {
     const w = Math.min(window.innerWidth, 520), h = window.innerHeight;
@@ -19,16 +28,15 @@
   }
 
   function init() {
-    audio = new Audio(window.localStorage);
+    let storage = null;
+    try { storage = window.localStorage; } catch (e) {}
+    audio = new Audio(storage);
     renderer = new Renderer($('game'), { onMinimap: handleMinimap });
     resizeStage();
     input = new Input($('game'), renderer, {
       getState: () => state, getPlayerId: () => playerId, hasSelection: () => selected.size > 0,
       isSingleSelected: id => selected.size === 1 && selected.has(id),
-      onWorldTap: worldTap, onSelectUnit: id => {
-        if (selected.size === 1 && selected.has(id)) { cancelSelection(); return; }
-        selected = new Set([id]); context = null; setPanelCollapsed(false); syncSelection(); syncCancelButton(); updateHud(true);
-      },
+      onWorldTap: worldTap,
       onBoxSelect: (rect, meta) => boxSelect(rect, meta),
       onBoxMode: active => {
         $('btn-box').classList.toggle('active', active);
@@ -71,19 +79,60 @@
     });
     bind('btn-bgm', () => { audio.toggleBgm(); syncAudioButtons(); });
     bind('btn-sfx', () => { audio.toggleSfx(); syncAudioButtons(); });
+    bind('btn-settings', () => setSettingsOpen($('settings-panel').classList.contains('hidden')));
+    bind('btn-settings-close', () => setSettingsOpen(false));
+    bind('btn-help-game', () => { setSettingsOpen(false); showHelp(false); });
+    bind('btn-single-select', toggleSingleUnitSelect);
     bind('btn-all', selectAll);
-    bind('btn-box', () => { input.toggleBoxMode(); if (input.boxMode) { setDigMode(false); dismissTutorial(); } });
-    bind('btn-dig', () => setDigMode(!digMode));
+    bind('btn-box', () => {
+      input.toggleBoxMode();
+      if (input.boxMode) { setDigMode(false); dismissTutorial(); }
+      setSettingsOpen(false);
+    });
+    bind('btn-dig', () => { setDigMode(!digMode); setSettingsOpen(false); });
     bind('btn-cancel', cancelSelection);
     bind('selection-summary', togglePanel);
     bind('focus-home', () => focusSource(state && state.nests[playerId], true));
-    bind('btn-minimap', () => { minimapOpen = !minimapOpen; $('minimap').classList.toggle('hidden', !minimapOpen); $('btn-minimap').textContent = minimapOpen ? '×' : '图'; drawMinimap(); });
+    bind('btn-minimap', () => {
+      minimapOpen = !minimapOpen;
+      $('minimap').classList.toggle('hidden', !minimapOpen);
+      $('btn-minimap').textContent = minimapOpen ? '收起小地图' : '小地图';
+      $('btn-minimap').setAttribute('aria-pressed', minimapOpen ? 'true' : 'false');
+      $('btn-minimap').setAttribute('aria-label', minimapOpen ? '收起小地图' : '展开小地图');
+      setSettingsOpen(false);
+      drawMinimap();
+    });
     bind('panel-collapse', () => setPanelCollapsed(!panelCollapsed));
     bind('btn-upgrade', upgradeSelected);
     bind('close-tutorial', () => { $('tutorial').classList.add('hidden'); tutorialSeen = true; });
     $('team-blue').addEventListener('click', chipFocus);
     $('team-red').addEventListener('click', chipFocus);
     document.addEventListener('visibilitychange', () => { if (document.hidden && running && !paused && state && !state.ended) pauseGame(); });
+  }
+
+  function setSettingsOpen(open) {
+    const panel = $('settings-panel');
+    panel.classList.toggle('hidden', !open);
+    $('btn-settings').setAttribute('aria-expanded', open ? 'true' : 'false');
+    $('btn-settings').textContent = open ? '收起' : '更多';
+    if (open && minimapOpen) {
+      minimapOpen = false;
+      $('minimap').classList.add('hidden');
+      $('btn-minimap').textContent = '小地图';
+      $('btn-minimap').setAttribute('aria-pressed', 'false');
+      $('btn-minimap').setAttribute('aria-label', '展开小地图');
+    }
+  }
+  function syncSingleSelect() {
+    const on = settings.singleUnitSelect;
+    $('btn-single-select').setAttribute('aria-checked', on ? 'true' : 'false');
+    $('single-select-state').textContent = on ? '开' : '关';
+    $('btn-single-select').setAttribute('aria-label', '单点选蚁：' + (on ? '开，点击关闭' : '关，点击开启'));
+  }
+  function toggleSingleUnitSelect() {
+    settings.singleUnitSelect = !settings.singleUnitSelect;
+    saveSingleUnitSelect(); syncSingleSelect();
+    toast(settings.singleUnitSelect ? '已开启单点选蚁；交互目标仍优先' : '已关闭单点选蚁；仍可框选或全军选择');
   }
 
   function chipFocus(e) {
@@ -95,6 +144,12 @@
     state = R.createState({ seed: (Date.now() % 100000) + Math.floor(Math.random() * 999) });
     selected = new Set(); context = null; panelCollapsed = false; paused = false; running = !toMenu; simTime = 0; acc = 0; lastPanelKey = ''; lastContextKey = ''; resultShown = false;
     digMode = false; digPreview = null;
+    setSettingsOpen(false);
+    minimapOpen = false;
+    $('minimap').classList.add('hidden');
+    $('btn-minimap').textContent = '小地图';
+    $('btn-minimap').setAttribute('aria-pressed', 'false');
+    syncSingleSelect();
     renderer.setState(state);
     renderer.selected = selected;
     renderer.events = [];
@@ -134,9 +189,9 @@
   }
   function startGame() { audio.unlock(); audio.startBgm(); resetGame(false); }
   function backToMenu() { running = false; audio.pauseBgm(); resetGame(true); }
-  function pauseGame() { if (!running || paused || state.ended) return; paused = true; audio.pauseBgm(); input.setBoxMode(false); input.cancel(); $('pause-modal').classList.remove('hidden'); }
+  function pauseGame() { if (!running || paused || state.ended) return; paused = true; setSettingsOpen(false); audio.pauseBgm(); input.setBoxMode(false); input.cancel(); $('pause-modal').classList.remove('hidden'); }
   function resumeGame() { if (state.ended) return; paused = false; audio.startBgm(); $('pause-modal').classList.add('hidden'); input.enabled = true; last = performance.now(); }
-  function showHelp(fromPause) { $('help-modal').classList.remove('hidden'); $('help-modal').dataset.pause = fromPause ? '1' : '0'; }
+  function showHelp(fromPause) { setSettingsOpen(false); $('help-modal').classList.remove('hidden'); $('help-modal').dataset.pause = fromPause ? '1' : '0'; }
   function closeHelp() { $('help-modal').classList.add('hidden'); }
 
   function frame(now) {
@@ -226,7 +281,7 @@
     if (!state) return null;
     const near = (x, y, r) => Math.hypot(w.x - x, w.y - y) <= r;
     const unitAt = u => u.alive && near(u.x, u.y, (u.radius || 12) + 10);
-    // 下令时，目标点/敌方单位优先于挡在上面的己方蚂蚁，否则蜜露点很难点中。
+    // 无选择时交互目标先于蚂蚁；有选择时保留原有命令目标顺序与语义。
     if (forCommand) {
       for (let i = state.units.length - 1; i >= 0; i--) {
         const u = state.units[i];
@@ -240,21 +295,34 @@
         const b = state.buildings.find(x => x.id === p.buildingId && x.alive);
         if (!b && !p.frontierNest && near(p.x, p.y, 48)) return p;
       }
+    } else {
+      for (const b of state.buildings) if (b.alive && near(b.x, b.y, b.radius + 14)) return b;
+      for (const n of state.nests) if (n.alive && near(n.x, n.y, n.radius + 12)) return n;
+      for (const h of state.map.hives || []) if (near(h.x, h.y, 66)) return h;
+      for (const p of state.map.buildPads) if (p.frontierNest && near(p.x, p.y, 58)) return p.frontierNest;
+      for (const g of state.map.gates) if (near(g.x, g.y, 68)) return g;
+      for (const p of state.map.buildPads) {
+        const b = state.buildings.find(x => x.id === p.buildingId && x.alive);
+        if (!b && !p.frontierNest && near(p.x, p.y, 48)) return p;
+      }
+      for (const r of state.map.resources) if (near(r.x, r.y, 56)) return r;
     }
     for (let i = state.units.length - 1; i >= 0; i--) {
       const u = state.units[i];
       if (unitAt(u)) return u;
     }
-    for (const b of state.buildings) if (b.alive && near(b.x, b.y, b.radius + 14)) return b;
-    for (const n of state.nests) if (n.alive && near(n.x, n.y, n.radius + 12)) return n;
-    for (const h of state.map.hives || []) if (near(h.x, h.y, 66)) return h;
-    for (const p of state.map.buildPads) if (p.frontierNest && near(p.x, p.y, 58)) return p.frontierNest;
-    for (const g of state.map.gates) if (near(g.x, g.y, 68)) return g;
-    for (const p of state.map.buildPads) {
-      const b = state.buildings.find(x => x.id === p.buildingId && x.alive);
-      if (!b && !p.frontierNest && near(p.x, p.y, 48)) return p;
+    if (forCommand) {
+      for (const b of state.buildings) if (b.alive && near(b.x, b.y, b.radius + 14)) return b;
+      for (const n of state.nests) if (n.alive && near(n.x, n.y, n.radius + 12)) return n;
+      for (const h of state.map.hives || []) if (near(h.x, h.y, 66)) return h;
+      for (const p of state.map.buildPads) if (p.frontierNest && near(p.x, p.y, 58)) return p.frontierNest;
+      for (const g of state.map.gates) if (near(g.x, g.y, 68)) return g;
+      for (const p of state.map.buildPads) {
+        const b = state.buildings.find(x => x.id === p.buildingId && x.alive);
+        if (!b && !p.frontierNest && near(p.x, p.y, 48)) return p;
+      }
+      for (const r of state.map.resources) if (near(r.x, r.y, 56)) return r;
     }
-    for (const r of state.map.resources) if (near(r.x, r.y, 56)) return r;
     return null;
   }
 
@@ -324,9 +392,14 @@
     }
     if (target && target.kind === 'unit') {
       if (target.playerId === playerId) {
-        // 已有选中部队时，点己方蚂蚁只是下令到该处，不能把整个选择替换成一只。
+        // 已有选中部队时点己方蚂蚁下令；只有最终独立命中已选单体时再次点击才取消。
+        if (selected.size === 1 && selected.has(target.id)) { cancelSelection(); return; }
         if (selected.size) commandAt(w, null);
-        else { selected = new Set([target.id]); context = null; setPanelCollapsed(false); syncSelection(); syncCancelButton(); updateHud(true); }
+        else if (settings.singleUnitSelect) {
+          selected = new Set([target.id]); context = null; setPanelCollapsed(false); syncSelection(); syncCancelButton(); updateHud(true);
+        } else {
+          context = null; syncSelection(); syncCancelButton(); updateHud(true);
+        }
         return;
       }
       if (selected.size) { commandAt(w, target); return; }
@@ -598,11 +671,16 @@
     }).join('');
     const kills = selected.size ? [...selected].filter(id => { const u = state.units.find(x => x.id === id); return u && !u.alive; }).length : 0;
     $('result-stats').innerHTML = `<div><b>${state.stats.resourcesCaptured[playerId] || 0}</b><span>占领蜜露点</span></div><div><b>${state.stats.nestsDestroyed[playerId] || 0}</b><span>摧毁主巢</span></div><div><b>${state.stats.buildingsDestroyed[playerId] || 0}</b><span>摧毁小蚁巢</span></div><div><b>${state.stats.trained[playerId] || 0}</b><span>训练蚂蚁</span></div>`;
-    $('result-modal').classList.remove('hidden'); input.cancel();
+    $('result-modal').classList.remove('hidden'); input.cancel(); setSettingsOpen(false);
   }
 
   window.__ant = {
     get state() { return state; }, get selected() { return [...selected]; }, get context() { return context; },
+    get settings() { return settings; },
+    get settingsOpen() { return !$('settings-panel').classList.contains('hidden'); },
+    setSettingsOpen,
+    worldTap: (x, y) => worldTap({ x, y }),
+    pickWorld: (x, y, forCommand) => pickWorld({ x, y }, !!forCommand),
     get renderer() { return renderer; }, get input() { return input; }, get running() { return running; }, get paused() { return paused; },
     selectAll, selectNest: id => selectNest(R.sourceOf(state, id)), train, upgrade: upgradeSelected,
     build: padId => contextActionForTest('build', padId), unlockGate: id => R.unlockGate(state, playerId, id),
@@ -622,7 +700,7 @@
     },
     focus: (x, y, immediate) => renderer.focus(x, y, immediate),
     step: seconds => { for (let i = 0; i < Math.round(seconds * 30); i++) { const ev = R.tick(state, 1 / 30); AI.step(state, 1 / 30); renderer.addEvents(ev); } },
-    minimap: () => $('btn-minimap').click(),
+    minimap: () => { setSettingsOpen(true); $('btn-minimap').click(); },
     reset: () => resetGame(false), start: startGame, pause: pauseGame, resume: resumeGame
   };
   function contextActionForTest(action, id) { context = { type: 'pad', id }; contextAction(action); }

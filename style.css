@@ -36,28 +36,38 @@ button:disabled{opacity:.42;cursor:not-allowed;filter:grayscale(.5)}
 .pill b{font-size:14px;line-height:1;color:#fff3c4}.pill small{font-size:8px;color:#b8a8b8;font-weight:700}
 .honey-dot{width:10px;height:13px;background:var(--honey);clip-path:polygon(50% 0,95% 35%,80% 90%,20% 90%,5% 35%)}
 
-/* 小地图默认收起 */
-#right-tools{right:9px;top:calc(112px + var(--safe-top));display:flex;flex-direction:column;align-items:flex-end;gap:6px}
-#minimap{width:126px;height:189px;border-radius:13px;background:rgba(18,12,24,.92);border:1.5px solid rgba(203,176,255,.35);pointer-events:auto;touch-action:none}
+/* 高频按钮常驻，低频功能收进“更多”；设置面板向左侧展开，避开底部生产/凿门托盘。 */
+#right-tools{right:9px;top:calc(112px + var(--safe-top));display:flex;flex-direction:column;align-items:flex-end;gap:6px;z-index:15}
+#minimap{position:absolute;right:76px;top:0;width:126px;height:189px;border-radius:13px;background:rgba(18,12,24,.94);border:1.5px solid rgba(203,176,255,.35);pointer-events:auto;touch-action:none;z-index:2}
 .mini-btn{min-width:44px;min-height:44px;border-radius:13px;background:rgba(32,22,41,.92);border:1px solid rgba(255,255,255,.18);font-size:13px;font-weight:900;box-shadow:0 3px 8px #0004}
+.settings-btn{width:64px;color:#d9ccff;border-color:#b7a0e588}
+.settings-btn[aria-expanded="true"]{background:#5b426f;border-color:#e2c8ff;color:#fff}
 .home-btn{color:var(--honey)}
-.sound-tools{display:flex;gap:5px}
-.sound-btn{position:relative;min-width:44px;width:44px;min-height:40px;height:40px;font-size:14px;display:grid;place-items:center}
-.sound-btn svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.sound-btn{position:relative}
+.sound-btn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 #btn-sfx svg path:first-child{fill:currentColor;stroke:none}
-.sound-btn.off{opacity:.5;color:#aaa0b0}
-.sound-btn.off::after{content:"";position:absolute;width:25px;height:2px;border-radius:2px;background:#ffb4b4;transform:rotate(-45deg)}
+.sound-btn.off{opacity:.55;color:#aaa0b0}
 .sound-btn.off .sound-wave{display:none}
 #game.box-mode{cursor:crosshair}
 
-/* 选兵工具与地图工具统一放在右侧，不随底部面板移动。 */
 .army-tools{display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin-top:4px}
-.army-btn{width:64px;min-width:64px;min-height:42px;height:42px;font-size:12px;border-radius:13px}
+.army-btn{width:64px;min-width:64px;min-height:44px;height:44px;font-size:12px;border-radius:13px}
+.cancel-btn{background:rgba(74,38,48,.96);border-color:#ff9b9188;font-size:11px}
+.settings-panel{position:absolute;right:76px;top:0;width:204px;max-height:calc(100vh - 210px);overflow-y:auto;padding:9px;border-radius:16px;background:rgba(29,20,38,.98);border:1.5px solid rgba(211,182,255,.34);box-shadow:0 12px 30px #0008;pointer-events:auto;touch-action:manipulation;z-index:4}
+.settings-head{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;min-height:32px;padding-left:4px;color:#d9cbe3;font-size:11px}
+.settings-close{width:44px;height:44px;margin:-8px -6px -8px 0;background:none;color:#cbbbd5;font-size:24px;line-height:1}
+.settings-panel{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.settings-panel.hidden{display:none!important}
+.settings-action{min-width:0;min-height:44px;height:44px;padding:4px 7px;border-radius:11px;background:rgba(51,39,63,.96);border:1px solid rgba(180,154,204,.35);font-size:11px;font-weight:900;display:flex;align-items:center;justify-content:center;gap:5px;white-space:nowrap}
+.settings-action.active,.settings-action[aria-pressed="true"]{background:#315f55;border-color:#9effe2;color:#e6fff8}
 .box-btn{background:rgba(43,37,65,.95);border-color:#b7a0e588}
 .box-btn.active{background:#73552d;border-color:#ffd45c;color:#fff0b0}
 .dig-btn{background:rgba(37,57,61,.95);border-color:#80d9c488}
 .dig-btn.active{background:#315f55;border-color:#9effe2;color:#e6fff8}
-.cancel-btn{background:rgba(74,38,48,.96);border-color:#ff9b9188;font-size:11px}
+.single-select-btn{grid-column:1/-1;justify-content:space-between;padding:0 12px;background:rgba(40,58,55,.96);border-color:#72c9b555}
+.single-select-btn b{min-width:34px;padding:3px 8px;border-radius:8px;background:#347568;color:#c9fff1;font-size:10px}
+.single-select-btn[aria-checked="false"] b{background:#4a3a48;color:#c4b5c1}
+.single-select-btn[aria-checked="false"]{color:#b7a9b6}
 
 /* 单一底部托盘：最大高度约 27vh，可折叠 */
 #bottom-panel{left:8px;right:8px;bottom:calc(7px + var(--safe-bottom));max-height:27vh;padding:8px 10px 7px;border-radius:19px;background:linear-gradient(180deg,rgba(46,32,55,.98),rgba(22,15,29,.98));border:1.5px solid rgba(211,182,255,.25);box-shadow:0 -8px 30px #0007;pointer-events:auto;overflow:hidden}

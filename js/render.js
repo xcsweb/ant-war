@@ -205,7 +205,7 @@
       const rand = seeded(731942);
 
       const bg = ctx.createLinearGradient(0, 0, WORLD_W * .35, WORLD_H);
-      bg.addColorStop(0, '#17131f'); bg.addColorStop(.36, '#211827'); bg.addColorStop(.7, '#1a1420'); bg.addColorStop(1, '#120e18');
+      bg.addColorStop(0, '#090b16'); bg.addColorStop(.36, '#111020'); bg.addColorStop(.7, '#0b0c17'); bg.addColorStop(1, '#070811');
       ctx.fillStyle = bg; ctx.fillRect(0, 0, WORLD_W, WORLD_H);
 
       // 深空背景中的微尘与远处岩层，不作为可行走地面。
@@ -228,34 +228,39 @@
       const corridors = map.corridors || [];
       ctx.lineCap = 'round'; ctx.lineJoin = 'round';
 
-      // 外暗岩：先宽后窄形成厚重的洞穴边缘。
-      for (const road of corridors) this.strokeCorridor(ctx, road, 25, '#100c15');
-      for (const region of regions) this.fillRegion(ctx, region, 28, '#100c15');
-      for (const road of corridors) this.strokeCorridor(ctx, road, 15, '#302636');
-      for (const region of regions) this.fillRegion(ctx, region, 16, '#302636');
-      for (const road of corridors) this.strokeCorridor(ctx, road, 7, '#493741');
-      for (const region of regions) this.fillRegion(ctx, region, 7, '#493741');
+      // 悬崖：落地阴影、深色外壁、岩灰截面和亮沿，明确区分虚空与可行走地面。
+      ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 28; ctx.shadowOffsetY = 22;
+      for (const road of corridors) this.strokeCorridor(ctx, road, 30, '#05060d');
+      for (const region of regions) this.fillRegion(ctx, region, 32, '#05060d');
+      ctx.restore();
+      for (const road of corridors) this.strokeCorridor(ctx, road, 22, '#151827');
+      for (const region of regions) this.fillRegion(ctx, region, 24, '#151827');
+      for (const road of corridors) this.strokeCorridor(ctx, road, 13, '#34364b');
+      for (const region of regions) this.fillRegion(ctx, region, 15, '#34364b');
+      for (const road of corridors) this.strokeCorridor(ctx, road, 6, '#55536a');
+      for (const region of regions) this.fillRegion(ctx, region, 7, '#55536a');
 
-      // 中层土色与内层菌毯微光。
-      for (const road of corridors) this.strokeCorridor(ctx, road, 0, '#66504a');
-      for (const region of regions) this.fillRegion(ctx, region, 0, '#66504a');
-      for (const road of corridors) this.strokeCorridor(ctx, road, -15, 'rgba(105,82,72,.72)');
-      for (const region of regions) this.fillRegion(ctx, region, -10, 'rgba(105,82,72,.7)');
+      // 可行走地面：冷紫灰主色，与深色悬崖和绿色蜜露拉开色相。
+      for (const road of corridors) this.strokeCorridor(ctx, road, 0, '#65617b');
+      for (const region of regions) this.fillRegion(ctx, region, 0, '#65617b');
+      for (const road of corridors) this.strokeCorridor(ctx, road, -15, 'rgba(87,86,111,.62)');
+      for (const region of regions) this.fillRegion(ctx, region, -10, 'rgba(87,86,111,.62)');
 
       ctx.save();
       for (const region of regions) {
         const g = ctx.createRadialGradient(region.x, region.y, 20, region.x, region.y, Math.max(region.rx || 200, region.ry || 200) * 1.15);
-        g.addColorStop(0, 'rgba(112,91,79,.32)');
-        g.addColorStop(.68, 'rgba(83,65,65,.15)');
-        g.addColorStop(1, 'rgba(46,34,48,0)');
+        g.addColorStop(0, 'rgba(126,119,153,.25)');
+        g.addColorStop(.68, 'rgba(83,78,108,.12)');
+        g.addColorStop(1, 'rgba(35,34,54,0)');
         this.fillRegion(ctx, region, -16, g);
       }
       ctx.restore();
 
-      for (const road of corridors) this.strokeCorridor(ctx, road, -Math.min(24, road.width * .16), 'rgba(133,105,82,.18)');
-      for (const region of regions) this.strokeRegion(ctx, region, -18, 'rgba(184,151,117,.11)', 3);
-      for (const region of regions) this.strokeRegion(ctx, region, 4, 'rgba(164,126,137,.16)', 2);
+      for (const road of corridors) this.strokeCorridor(ctx, road, -Math.min(24, road.width * .16), 'rgba(173,164,207,.12)');
+      for (const region of regions) this.strokeRegion(ctx, region, -18, 'rgba(202,192,232,.12)', 3);
+      for (const region of regions) this.strokeRegion(ctx, region, 3, 'rgba(193,183,224,.28)', 2);
 
+      this.drawCliffFacets(ctx, map);
       this.drawTerrainTexture(ctx, map, rand);
 
       // 主巢附近的势力色菌毯，只在地表层绘制。
@@ -299,6 +304,29 @@
       ctx.beginPath();
       if (!this.regionTrace(ctx, region, inset)) return;
       ctx.strokeStyle = style; ctx.lineWidth = width || 2; ctx.stroke();
+    }
+
+    drawCliffFacets(ctx, map) {
+      // 沿真实多边形外缘画岩块的受光面与断面；只在离屏地形缓存中执行一次。
+      for (const region of map.regions || []) {
+        const poly = region.polygon || [];
+        for (let i = 0; i < poly.length; i += 2) {
+          const a = poly[i], b = poly[(i + 1) % poly.length];
+          const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+          const nx = dy / len, ny = -dx / len;
+          const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+          const outward = (mx - region.x) * nx + (my - region.y) * ny > 0 ? 1 : -1;
+          const x = mx + nx * outward * 15, y = my + ny * outward * 15;
+          const height = 12 + (i % 3) * 5;
+          ctx.save(); ctx.translate(x, y); ctx.rotate(Math.atan2(dy, dx));
+          ctx.fillStyle = '#25283b'; ctx.strokeStyle = '#0b0c15'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(-len * .36, -4); ctx.lineTo(len * .34, -3);
+          ctx.lineTo(len * .28, height); ctx.lineTo(-len * .25, height + 3); ctx.closePath(); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = 'rgba(130,132,166,.18)';
+          ctx.fillRect(-len * .3, -3, len * .58, 3);
+          ctx.restore();
+        }
+      }
     }
 
     drawTerrainTexture(ctx, map, rand) {
@@ -442,12 +470,6 @@
         if (n.owner < 0 || !this.isVisible(n.x, n.y, 100)) continue;
         const p = state.players[n.owner];
         if (!p || !p.alive) continue;
-        const nest = state.nests[n.owner];
-        if (nest) {
-          ctx.strokeStyle = hexA(p.color, .1); ctx.lineWidth = 14;
-          ctx.beginPath(); ctx.moveTo(n.x, n.y);
-          ctx.quadraticCurveTo((n.x + nest.x) / 2 + 25, (n.y + nest.y) / 2, nest.x, nest.y); ctx.stroke();
-        }
         const pulse = 1 + Math.sin(this.time * 2 + n.id) * .04;
         ctx.strokeStyle = hexA(p.color, .48); ctx.lineWidth = 3;
         ellipse(ctx, n.x, n.y + 8, 59 * pulse, 36 * pulse); ctx.stroke();
@@ -687,11 +709,11 @@
         for (const [a, b] of segments) {
           if (b - a < 8) continue;
           const p1 = point(a), p2 = point(b);
-          ctx.strokeStyle = '#17121e'; ctx.lineWidth = wall.kind === 'buddy' ? 54 : 62;
+          ctx.strokeStyle = '#080910'; ctx.lineWidth = wall.kind === 'buddy' ? 60 : 68;
           ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
-          ctx.strokeStyle = wall.kind === 'buddy' ? '#34313f' : '#393040'; ctx.lineWidth = wall.kind === 'buddy' ? 39 : 46;
+          ctx.strokeStyle = wall.kind === 'buddy' ? '#292d43' : '#333044'; ctx.lineWidth = wall.kind === 'buddy' ? 43 : 50;
           ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
-          ctx.strokeStyle = wall.kind === 'buddy' ? '#655b70' : '#55475c'; ctx.lineWidth = 3;
+          ctx.strokeStyle = wall.kind === 'buddy' ? '#65739d' : '#79718b'; ctx.lineWidth = 3;
           const edgeOffset = -(wall.thickness || 28) * .72;
           ctx.beginPath();
           ctx.moveTo(p1.x + geom.nx * edgeOffset, p1.y + geom.ny * edgeOffset);
@@ -712,13 +734,15 @@
         ctx.save(); ctx.translate(gate.x, gate.y); ctx.rotate(gate.angle || 0);
         const hw = gate.halfWidth || 90;
         const thick = gate.thickness || 24;
+        const buddy = !!gate.buddy;
+        const accent = buddy ? '#82bfff' : '#ffd45c';
         if (gate.open) {
           // 开放：残缺石门框 + 通道光，不再用实体路障封住。
-          ctx.fillStyle = '#3b3040'; ctx.strokeStyle = '#17111b'; ctx.lineWidth = 5;
+          ctx.fillStyle = '#45445c'; ctx.strokeStyle = '#0b0912'; ctx.lineWidth = 5;
           for (const side of [-1, 1]) {
-            ctx.save(); ctx.translate(side * hw * .82, 0); ctx.rotate(side * .08);
-            ctx.beginPath(); ctx.moveTo(-15, -thick); ctx.lineTo(13, -thick * .8); ctx.lineTo(10, thick * .8); ctx.lineTo(-12, thick); ctx.closePath(); ctx.fill(); ctx.stroke();
-            ctx.fillStyle = 'rgba(190,166,202,.16)'; ctx.fillRect(-8, -thick * .7, 6, thick * 1.2);
+            ctx.save(); ctx.translate(side * hw * .9, 0); ctx.rotate(side * .08);
+            ctx.beginPath(); ctx.moveTo(-18, -thick - 10); ctx.lineTo(16, -thick - 6); ctx.lineTo(13, thick + 8); ctx.lineTo(-15, thick + 4); ctx.closePath(); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = 'rgba(190,166,202,.2)'; ctx.fillRect(-9, -thick * .7, 6, thick * 1.2);
             ctx.restore();
           }
           const beam = ctx.createLinearGradient(-hw, 0, hw, 0);
@@ -729,9 +753,11 @@
         } else {
           // 封闭：石门、晶簇与木刺共同构成路障。
           ctx.fillStyle = 'rgba(8,6,12,.45)'; ellipse(ctx, 5, 12, hw + 16, thick + 15); ctx.fill();
-          ctx.fillStyle = '#342b3b'; ctx.strokeStyle = '#17111b'; ctx.lineWidth = 6;
+          ctx.fillStyle = '#3b354d'; ctx.strokeStyle = '#0b0912'; ctx.lineWidth = 6;
           ctx.beginPath(); ctx.moveTo(-hw, -thick); ctx.lineTo(hw * .88, -thick * .85); ctx.lineTo(hw, thick * .7); ctx.lineTo(-hw * .92, thick); ctx.closePath(); ctx.fill(); ctx.stroke();
-          ctx.strokeStyle = 'rgba(166,147,177,.25)'; ctx.lineWidth = 2;
+          ctx.strokeStyle = hexA(accent, .58); ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(-hw * .86, -thick + 5); ctx.lineTo(hw * .78, -thick * .76 + 5); ctx.stroke();
+          ctx.strokeStyle = 'rgba(206,198,228,.22)'; ctx.lineWidth = 2;
           for (let i = -2; i <= 2; i++) {
             ctx.beginPath(); ctx.moveTo(i * hw * .32, -thick * .7); ctx.lineTo(i * hw * .27 + 9, thick * .65); ctx.stroke();
           }
@@ -750,12 +776,18 @@
         }
         ctx.restore();
 
-        const labelY = gate.y - (gate.thickness || 24) - 38;
-        if (!gate.open) {
-          this.label(ctx, `${gate.name || '隘口'} · ${gate.cost} 蜜露`, gate.x, labelY, '#ffe0a0', 11, true);
-        } else {
-          this.label(ctx, openedBy ? `${gate.name || '隘口'} · ${openedBy.short}已开启` : `${gate.name || '隘口'} · 已开启`, gate.x, labelY, '#a9f5dc', 10, true);
-        }
+        const labelY = gate.y - (gate.thickness || 24) - 40;
+        const label = !gate.open
+          ? `${gate.buddy ? '队友门' : gate.name || '隘口'}  ${gate.cost}蜜露`
+          : openedBy ? `${gate.name || '隘口'} · ${openedBy.short}已开启` : `${gate.name || '隘口'} · 已开启`;
+        ctx.save();
+        ctx.font = `1000 ${gate.open ? 10 : 11}px ${FONT}`;
+        const width = Math.min(230, ctx.measureText(label).width + 18);
+        ctx.fillStyle = 'rgba(8,8,15,.88)'; ctx.strokeStyle = gate.open ? 'rgba(111,231,196,.55)' : hexA(accent, .7);
+        ctx.lineWidth = 1.5;
+        rr(ctx, gate.x - width / 2, labelY - 12, width, 24, 8); ctx.fill(); ctx.stroke();
+        ctx.restore();
+        this.label(ctx, label, gate.x, labelY + 4, gate.open ? '#a9f5dc' : accent, gate.open ? 10 : 11, false);
       }
       if (this.digPreview) {
         const p = this.digPreview, ok = !!p.ok;

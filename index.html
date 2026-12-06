@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"/>
 <meta name="theme-color" content="#17101f"/>
 <title>蚂蚁战争：六巢争霸</title>
-<link rel="stylesheet" href="style.css?v=gates6"/>
+<link rel="stylesheet" href="style.css?v=map8"/>
 </head>
 <body>
 <div id="viewport">
@@ -25,19 +25,23 @@
     </div>
 
     <div id="right-tools" class="hud hidden">
-      <button id="btn-minimap" class="mini-btn map-toggle" aria-label="展开小地图">图</button>
-      <canvas id="minimap" width="180" height="250" class="hidden"></canvas>
+      <button id="btn-settings" class="mini-btn settings-btn" aria-label="更多设置" aria-controls="settings-panel" aria-expanded="false">更多</button>
       <button id="focus-home" class="mini-btn home-btn" title="回到主巢" aria-label="回到主巢">巢</button>
-      <div class="sound-tools">
-        <button id="btn-bgm" class="mini-btn sound-btn" aria-label="背景音乐：开，点击关闭" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12M9 9l10-2"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></button>
-        <button id="btn-sfx" class="mini-btn sound-btn" aria-label="音效：开，点击关闭" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="sound-wave" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg></button>
-      </div>
       <div id="army-tools" class="army-tools">
         <button id="btn-all" class="mini-btn army-btn">全军</button>
-        <button id="btn-box" class="mini-btn army-btn box-btn" aria-pressed="false">框选</button>
-        <button id="btn-dig" class="mini-btn army-btn dig-btn" aria-pressed="false">凿门</button>
         <button id="btn-cancel" class="mini-btn army-btn cancel-btn hidden">取消选中</button>
       </div>
+      <div id="settings-panel" class="settings-panel hidden" role="dialog" aria-label="更多与设置">
+        <div class="settings-head"><b>更多 / 设置</b><button id="btn-settings-close" class="settings-close" aria-label="收起设置">×</button></div>
+        <button id="btn-dig" class="settings-action dig-btn" aria-pressed="false">凿门</button>
+        <button id="btn-box" class="settings-action box-btn" aria-pressed="false">框选</button>
+        <button id="btn-minimap" class="settings-action map-toggle" aria-label="展开小地图" aria-pressed="false">小地图</button>
+        <button id="btn-bgm" class="settings-action sound-btn" aria-label="背景音乐：开，点击关闭" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12M9 9l10-2"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg><span>音乐</span></button>
+        <button id="btn-sfx" class="settings-action sound-btn" aria-label="音效：开，点击关闭" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path class="sound-wave" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg><span>音效</span></button>
+        <button id="btn-help-game" class="settings-action">操作帮助</button>
+        <button id="btn-single-select" class="settings-action single-select-btn" role="switch" aria-checked="true"><span>单点选蚁</span><b id="single-select-state">开</b></button>
+      </div>
+      <canvas id="minimap" width="180" height="250" class="hidden"></canvas>
     </div>
 
     <div id="signals" class="hud"></div>
@@ -96,12 +100,12 @@
       <div class="modal-card help-card">
         <p class="kicker">新蚁指挥官手册</p><h2>五步开打</h2>
         <div class="help-list">
-          <p><b>1 看地图</b>单指拖空白，双指缩放；小地图默认收起，点“图”展开。</p>
-          <p><b>2 选蚁群</b>点“全军”最省事；也可点“框选”后拖出矩形，松手完成。普通单指拖动只移动地图，不会误框。</p>
+          <p><b>1 看地图</b>单指拖空白，双指缩放；小地图默认收起，在“更多”里展开。</p>
+          <p><b>2 选蚁群</b>点“全军”最省事；也可在“更多”里点“框选”后拖出矩形，松手完成。普通单指拖动只移动地图，不会误框；可在“更多”中关闭单点选蚁。</p>
           <p><b>3 占蜜露、小巢与虫巢</b>选中部队后点地面移动、点敌人进攻；停在蜜露点或小巢范围内即可占领。主巢旁基座可自建分巢；前线小巢和中央虫巢不可摧毁、可反复易主。前线小巢可升级，中央虫巢提供初/中阶兵。</p>
-          <p><b>4 凿门与队友隔离</b>点右侧“凿门”，再点附近城墙；绿色位置可开凿，确认后永久开放。只能在两端之间且两侧可通行的城墙上开门。上下路队友之间有隔离墙，可防止一家失守后被直接贯穿；开门后仍可支援或借道。</p>
+          <p><b>4 凿门与队友隔离</b>在“更多”里点“凿门”，再点附近城墙；绿色位置可开凿，确认后永久开放。只能在两端之间且两侧可通行的城墙上开门。上下路队友之间有隔离墙，可防止一家失守后被直接贯穿；开门后仍可支援或借道。</p>
           <p><b>5 建小蚁巢</b>蜜露点不能建塔。派兵到独立圆形基座，花蜜露建小蚁巢；它和主巢都能出兵。</p>
-          <p><b>6 升级与声音</b>1级产初级蚁，2级解锁中级，3级解锁高阶。升级提高生命上限，并在完成时回满血。右上角可分别开关 BGM 与音效。</p>
+          <p><b>6 升级与声音</b>1级产初级蚁，2级解锁中级，3级解锁高阶。升级提高生命上限，并在完成时回满血；音乐、音效和单点选蚁均在“更多”中设置。</p>
           <p><b>出口与胜负</b>石门出口花蜜露永久打开；同队三座主巢全毁即败。600秒未分胜负时按幸存主巢、蜜露点和军力结算，小蚁巢不直接决定胜负。</p>
         </div>
         <button id="btn-close-help" class="primary-btn">明白了</button>
@@ -123,13 +127,13 @@
     <div id="frenzy-banner" class="announce hidden"><b>信息素狂潮</b><span>蜜露产出提高，主巢受到伤害增加</span></div>
   </div>
 </div>
-<script src="js/config.js?v=gates6"></script>
-<script src="js/map.js?v=gates6"></script>
-<script src="js/rules.js?v=gates6"></script>
-<script src="js/ai.js?v=gates6"></script>
-<script src="js/audio.js?v=gates6"></script>
-<script src="js/render.js?v=gates6"></script>
-<script src="js/input.js?v=gates6"></script>
-<script src="js/app.js?v=gates6"></script>
+<script src="js/config.js?v=map8"></script>
+<script src="js/map.js?v=map8"></script>
+<script src="js/rules.js?v=map8"></script>
+<script src="js/ai.js?v=map8"></script>
+<script src="js/audio.js?v=map8"></script>
+<script src="js/render.js?v=map8"></script>
+<script src="js/input.js?v=map8"></script>
+<script src="js/app.js?v=map8"></script>
 </body>
 </html>

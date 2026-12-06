@@ -161,10 +161,9 @@
         this.finishBox(true, g, p);
         this.setBoxMode(false);
       } else if (!g.pan && g.moved <= C.input.tapPixels) {
-        const commanding = this.cb.hasSelection && this.cb.hasSelection();
-        if (g.ownId && (!commanding || (this.cb.isSingleSelected && this.cb.isSingleSelected(g.ownId)))) {
-          if (this.cb.onSelectUnit) this.cb.onSelectUnit(g.ownId);
-        } else if (this.cb.onWorldTap) {
+        // 所有轻触统一走世界拾取：无选择时交互目标优先，有选择时命令优先；
+        // app 仅在最终命中独立的已选己方单位时执行再次点击取消。
+        if (this.cb.onWorldTap) {
           const w = this.renderer.screenToWorld(p.x, p.y);
           this.cb.onWorldTap(w, p);
         }
